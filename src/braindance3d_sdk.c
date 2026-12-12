@@ -247,9 +247,10 @@ static void describe_resource(const char *what, ID3D12Resource *res)
 
 // ---------------------------------------------------------------- monitor info
 //
-// The "3D monitor" is the monitor the game window is on, so 3D Mode can work on any monitor of
-// a multi-monitor setup ([Display] Monitor = primary in the settings file turns this off).
-// Before the window exists, the primary monitor is used.
+// The "3D monitor" is the monitor the game window is on ([Display] Monitor = primary in the
+// settings file uses the primary monitor instead). Before the window exists, the primary monitor
+// is used. The game itself offers 3D Mode only with its Monitor setting at 1, the primary monitor
+// (docs/TECHNICAL.md), so this can't make 3D Mode work on another monitor.
 //
 // The game window is found once and kept while it stays valid and visible. GetMonitorRect
 // (a handful of calls per session, at startup and on display changes) always reads the current
