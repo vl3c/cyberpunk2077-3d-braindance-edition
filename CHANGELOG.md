@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fixed 3D: Screen size goes on past 100% (5 m), up to 200% (0.8 m), for real 3D screens such as a projector or a 3D
+  TV a few metres away (150% is 2 m). The curve is the same, so a saved size keeps its distance. Not tested in game.
+  Asked for by a Nexus user with a 135" projector.
+
 ## 0.6.0 (2026-11-15)
 
 - Full SBS for ultrawide virtual displays, such as 3D glasses that take a 3840x1080 picture (two whole 1920x1080

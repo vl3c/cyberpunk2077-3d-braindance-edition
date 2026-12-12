@@ -26,10 +26,10 @@ public class BraindanceFixedStereo {
 
     @runtimeProperty("ModSettings.mod", "3D Braindance Edition")
     @runtimeProperty("ModSettings.displayName", "Screen size (%)")
-    @runtimeProperty("ModSettings.description", "0% feels like the back row at the 3D cinema (30 m), 100% like the front row (5 m). Slides the SBS pictures, doesn't change depth.")
+    @runtimeProperty("ModSettings.description", "0% feels like the back row at the 3D cinema (30 m), 100% like the front row (5 m). Past 100% for a real 3D screen near you: 150% is 2 m, 200% is 0.8 m. Slides the SBS pictures, doesn't change depth.")
     @runtimeProperty("ModSettings.step", "5.0")
     @runtimeProperty("ModSettings.min", "0.0")
-    @runtimeProperty("ModSettings.max", "100.0")
+    @runtimeProperty("ModSettings.max", "200.0")
     let DisplaySize: Float = 50.0;
 
     @runtimeProperty("ModSettings.mod", "3D Braindance Edition")

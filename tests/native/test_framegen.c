@@ -2628,12 +2628,23 @@ TEST(the_page_sets_fixed_mode_the_eye_gap_and_the_distance)
     hook_camera_sep(NULL);
     CHECK_EQ_INT(stereo.fixed, 1);
     CHECK(near_float(stereo.sep, 0.08f));
-    CHECK(near_float(stereo.conv, SCREEN_LARGEST));
+    CHECK(near_float(stereo.conv, SCREEN_FRONT_ROW));
     CHECK(stereo.weaponDistance == 2.0f); // not on the page
     force_tick();
     ft_log[0] = 0;
     hook_camera_sep(NULL);                // nothing changed: not read again
     CHECK(strstr(ft_log, "settings read") == NULL);
+    write_stereo_ini(mod, "[BraindanceFixedStereo]\r\nFixed = true\r\nEyeGapMm = 50.000000\r\nDisplaySize = 200.000000\r\n");
+    touch_later(mod, &stereo.modIniTime);
+    force_tick();
+    hook_camera_sep(NULL);
+    CHECK(near_float(stereo.conv, stereo_distance(DISPLAY_SIZE_MAX))); // the page's top, past the front row
+    write_stereo_ini(mod, "[BraindanceFixedStereo]\r\nFixed = true\r\nEyeGapMm = 50.000000\r\nDisplaySize = 250.000000\r\n");
+    touch_later(mod, &stereo.modIniTime);
+    force_tick();
+    hook_camera_sep(NULL);
+    CHECK(near_float(stereo.conv, 12.24745f)); // past the page's top: the default
+    CHECK(strstr(ft_log, "DisplaySize = '250.000000'") != NULL);
     write_stereo_ini(mod, "[BraindanceFixedStereo]\r\nFixed = false\r\nEyeGapMm = 9999\r\nDisplaySize = x\r\n");
     touch_later(mod, &stereo.modIniTime);
     force_tick();
@@ -2780,6 +2791,25 @@ TEST(screen_size_slides_the_pictures_and_keeps_the_depth)
     // The slide itself: the same thing moves on the screen.
     CHECK(stereo_parallax(0.065f, stereo_distance(0.0f), TAN_FOV_80, 40.0f) <
           stereo_parallax(0.065f, stereo_distance(100.0f), TAN_FOV_80, 40.0f));
+}
+
+TEST(the_display_size_goes_on_past_the_front_row_for_physical_screens)
+{
+    // The same curve past 100%: a projector a couple of metres away, a 3D monitor on a desk.
+    CHECK(close_to(stereo_distance(150.0f), 2.0412f, 0.0005f));
+    CHECK(close_to(stereo_distance(175.0f), 1.3048f, 0.0005f));
+    CHECK(close_to(stereo_distance(DISPLAY_SIZE_MAX), 0.8333f, 0.0005f));
+    for (float size = 0.0f; size < DISPLAY_SIZE_MAX; size += 5.0f)
+        CHECK_MSG(stereo_distance(size + 5.0f) < stereo_distance(size), "size %.0f", size);
+}
+
+TEST(a_close_screen_with_a_low_depth_shifts_the_eyes_no_more_than_the_defaults)
+{
+    // The slide of infinity (the eyes' shift, which raster water reflections were seen to follow): a projector user's
+    // 10 mm at 2 m (150%) against the default 65 mm at 50%, and the 7.5 m that was checked in game.
+    float projector = stereo_parallax(0.010f, stereo_distance(150.0f), TAN_FOV_80, NO_DEPTH);
+    CHECK(projector < stereo_parallax(0.065f, stereo_distance(50.0f), TAN_FOV_80, NO_DEPTH));
+    CHECK(projector < stereo_parallax(0.065f, 7.5f, TAN_FOV_80, NO_DEPTH));
 }
 
 TEST(eye_gap_stretches_the_depth_both_ways_around_the_screen)

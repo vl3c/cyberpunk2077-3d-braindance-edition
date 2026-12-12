@@ -79,7 +79,8 @@ The mod sets itself up at every game start. For 2D, turn 3D Mode off in the game
 
 The game re-aims its stereo every frame, for a 3D monitor on a desk, so the world's scale changes from scene to scene.
 Fixed 3D keeps one real eye gap and one distance to the screen, the way VR does. It's for **VR headsets, 3D glasses and
-3D depth enthusiasts**: anyone viewing a large virtual screen. Tested on a Quest 3 with Virtual Desktop. Off by default.
+3D depth enthusiasts**: anyone viewing a large virtual screen, or a real 3D screen such as a projector. Tested on a
+Quest 3 with Virtual Desktop. Off by default.
 
 - **Turn it on:** Mod Settings, **3D Braindance Edition**, **Fixed 3D**, then Apply. Works with the game running.
 - **Compare:** **Ctrl+F8** switches it on and off in game, not in menus, and the picture shows FIXED 3D ON or OFF for two
@@ -89,8 +90,12 @@ Fixed 3D keeps one real eye gap and one distance to the screen, the way VR does.
 - **Depth** (or the Preset) scales your IPD: Comfort 0.43x, Balanced 0.71x, Immersive 1x (true scale), Extreme 1.67x,
   Depth 1.0 2x. More stretches the 3D depth around the screen.
 - **Screen size:** where Virtual Desktop's size slider is. 0% feels like the back row at the 3D cinema (30 m), 100% like
-  the front row (5 m). It slides the two pictures and doesn't change the depth between things. Water reflections were
-  checked down to 7.5 m (about 75%).
+  the front row (5 m). It slides the two pictures and doesn't change the depth between things, so it also moves how far
+  apart distant things are on the screen. Water reflections were checked down to 7.5 m (about 75%).
+- **A real 3D screen** (projector, 3D TV, 3D monitor): go past 100% until the screen feels as far as you sit from it:
+  125% is 3.2 m, 150% is 2 m, 175% is 1.3 m, 200% is 0.8 m. Then set the depth with Depth, often well below Immersive:
+  distant things should be no further apart on the screen than your eyes. On raster, closer than 7.5 m with a high Depth,
+  water reflections can be off in one eye; a lower Depth or RT Reflections helps.
 - **Field of View:** 90 looked most natural on a large curved screen filling the headset's view; for true scale, match
   it to how much of your view the screen fills. Your choice: the mod never changes it.
 - **Weapon Depth** still sets the weapon's depth. Motion Comfort does nothing in Fixed 3D.
@@ -98,7 +103,7 @@ Fixed 3D keeps one real eye gap and one distance to the screen, the way VR does.
 **No comfort limits.** The game's own mode holds distant things to about 0.6% of the picture and close things to about
 0.7%; Fixed 3D doesn't, so that the scale can stay true. Close things separate much more, and a high Depth on a large
 screen makes distant things need your eyes to turn outward. If your eyes ache, lower Depth or Screen size, or take a
-break. On a 3D TV or a small screen the world comes far out of the screen: Fixed 3D isn't made for those.
+break. On a real 3D screen below 100%, the world comes far out of the screen: go past 100% (see above).
 
 While aiming, the game fades to flat, as it does without Fixed 3D. The HUD stays at the screen's depth, so close things
 come in front of it.
