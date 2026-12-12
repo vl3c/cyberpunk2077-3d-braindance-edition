@@ -24,6 +24,8 @@ void menus_notice(int on) { (void)on; }
 static long long f_gameFrame;
 static unsigned f_winW, f_winH;
 long long menus_game_frame(void) { return f_gameFrame; }
+static int f_flatFrame; // the menu squeeze saw the game's last frame drawn flat (a menu)
+int menus_flat_frame(void) { return f_flatFrame; }
 int menus_window_size(unsigned *width, unsigned *height)
 {
     *width = f_winW;
@@ -3600,6 +3602,7 @@ static void hd_begin(void)
     *(void **)(f_layerHud + LAYER_TARGET) = f_stereoSetting; // any pointer: the layer's target
     f_resizes = f_targets = f_uploads = 0;
     f_lastTick = NULL;
+    f_flatFrame = 0;
 }
 
 static LayerTick tick_of(float w, float h) { LayerTick t = { (void *)1, f_gameView, { w, h }, 0, { 0 } }; return t; }
@@ -3700,6 +3703,48 @@ TEST(the_hud_keeps_the_windows_layout_in_half_sbs_or_2d)
     hook_layer_resize(f_layerHud, 5120, 1440);
     CHECK_EQ_INT(f_lastWidth, 5120);
     CHECK(strstr(ft_log, "hud: couldn't find the 3D Mode setting") != NULL);
+}
+
+TEST(the_hud_keeps_the_windows_layout_in_a_flat_frame)
+{
+    // A menu is drawn flat, once over the whole window, and each eye shows its middle: a popup in a layer laid out one
+    // eye wide sat in the window's left half, half outside it.
+    hd_begin();
+    f_flatFrame = 1;
+    hook_layer_resize(f_layerHud, 5120, 1440);
+    CHECK_EQ_INT(f_lastWidth, 5120);
+    CHECK_EQ_INT((int)hud.oneEye, 0);
+    CHECK(strstr(ft_log, "laid out at 5120x1440 (the window's: a flat frame, such as a menu)") != NULL);
+    hook_layer_target(f_layerHud, 5120, 1440, f_stereoSetting);
+    CHECK_EQ_INT(f_lastWidth, 5120);
+    hook_layer_resize(f_layerMenu, 5120, 1440); // not drawn per eye: as before
+    CHECK_EQ_INT(f_lastWidth, 5120);
+    f_flatFrame = 0;                             // back in the 3D world
+    hook_layer_resize(f_layerHud, 5120, 1440);
+    CHECK_EQ_INT(f_lastWidth, 2560);
+    CHECK_EQ_INT((int)hud.oneEye, 1);
+}
+
+TEST(a_hud_tick_lays_the_layer_out_for_the_window_while_a_menu_is_open_and_one_eye_wide_after)
+{
+    hd_begin();
+    LayerTick t = tick_of(5120.0f, 1440.0f);
+    hook_layer_tick(f_layerHud, &t, NULL); // 3D gameplay: one eye wide
+    CHECK_NEAR(((float *)(f_layerHud + LAYER_SIZE))[0], 2560.0f, 0);
+    CHECK_EQ_INT(f_resizes, 1);
+    f_flatFrame = 1;                       // a menu opens
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 2);
+    CHECK_EQ_INT(f_targets, 2);
+    CHECK_NEAR(((float *)(f_layerHud + LAYER_SIZE))[0], 5120.0f, 0);
+    CHECK(f_lastTick == &t);               // ticked with the window's size, as the game has it
+    hook_layer_tick(f_layerHud, &t, NULL); // still in the menu: nothing to do
+    CHECK_EQ_INT(f_resizes, 2);
+    f_flatFrame = 0;                       // closed
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 3);
+    CHECK_NEAR(((float *)(f_layerHud + LAYER_SIZE))[0], 2560.0f, 0);
+    CHECK(f_lastTick != &t);               // its own size again
 }
 
 TEST(a_hud_tick_lays_the_layer_out_again_when_that_should_change)
@@ -3866,6 +3911,20 @@ TEST(an_eye_canvas_camera_maps_half_the_canvas_to_the_eye)
     CHECK_NEAR(f_uploaded[INK_CAMERA_CANVAS], 5120.0f, 0);
     CHECK_NEAR(f_block[0], 2.0f / 5120.0f, 0); // the game's block itself isn't changed
     CHECK(strstr(ft_log, "hud: first eye canvas camera widened (right eye, canvas 5120x1440, 5 copies of its matrix)") != NULL);
+}
+
+TEST(an_eye_canvas_camera_follows_the_layout_not_the_last_frame)
+{
+    // A menu's first flat frame can be noted while a 3D frame laid out one eye wide is still being drawn.
+    hd_begin();
+    hud.oneEye = 1;
+    f_flatFrame = 1;
+    hook_cb_upload(5, INK_CAMERA_BYTES, ink_block(5120.0f, 1440.0f, 1));
+    CHECK_EQ_INT(f_uploads, 1);
+    CHECK_NEAR(f_uploaded[0], 4.0f / 5120.0f, 1e-9); // widened
+    hud.oneEye = 0;                                  // laid out over the window: as it is
+    hook_cb_upload(5, INK_CAMERA_BYTES, ink_block(5120.0f, 1440.0f, 1));
+    CHECK_NEAR(f_uploaded[0], 2.0f / 5120.0f, 1e-9);
 }
 
 TEST(other_constant_blocks_go_up_as_they_are)

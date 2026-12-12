@@ -117,9 +117,11 @@
 // the two are laid out one eye wide instead: the layer resize and the layer target (ink's own, slots 30 and 36) get
 // half the window's width for them, and the shared layer tick hands their controllers the layer's own size (world
 // markers need nothing more: the game camera that places them is built one eye wide by the camera build hook). The
-// layer tick also lays them out again when that should change (Output, 3D Mode), through the layer's own resize and
-// target slots, only while those are the hooked functions. The tick runs on the game's job threads, not where the game
-// itself resizes layers; the resize takes the layer's own lock, and this happens only when Output or 3D Mode changes.
+// layer tick also lays them out again when that should change (Output, 3D Mode, a menu opening or closing), through the
+// layer's own resize and target slots, only while those are the hooked functions. The tick runs on the game's job
+// threads, not where the game itself resizes layers; the resize takes the layer's own lock, and this happens only when
+// one of those changes. In a flat frame (a menu, the map, a loading screen: the menu squeeze's menus_flat_frame) the two
+// are drawn once over the whole window, so they keep the window's layout there, as the game has it.
 // And the canvas camera of each eye's UI pass, which maps the window's width to the eye's half (clip x = 2x / width -
 // 1), maps half of it there instead: it is changed where the camera constants builder uploads it (the generic constant
 // upload, only a 0x360-byte block that is ink's flat canvas camera, an eye's, in a full SBS window while these layers
@@ -1546,22 +1548,31 @@ static int three_d_mode_on(void)
     return var && *(const volatile uint8_t *)(var + BOOL_SETTING_VALUE) != 0;
 }
 
-// Whether the per-eye layers of a window this size are laid out one eye wide: full SBS, with 3D Mode on.
-static int hud_one_eye(float width, float height) { return full_sbs_window(width, height) && three_d_mode_on(); }
+// Whether a window this size draws the per-eye layers once per eye in 3D frames: full SBS, with 3D Mode on.
+static int hud_eyes(float width, float height) { return full_sbs_window(width, height) && three_d_mode_on(); }
+
+// Whether the per-eye layers of a window this size are laid out one eye wide now: hud_eyes, and the game's last frame
+// was drawn in 3D. A flat frame (a menu, the map, a loading screen) draws them once over the whole window, which the
+// menu squeeze then shows the middle of in each eye: laid out one eye wide there, the game's popups (a quantity picker
+// in crafting or at a vendor, which the notifications layer holds) sat in the window's left half, half outside what
+// each eye sees (a Nexus user's report, 2026-12-01). Flat frames are the menu squeeze's (menus_flat_frame): with
+// [Menus] Squeeze not auto nothing tells them apart, and the layers stay one eye wide as before.
+static int hud_one_eye(float width, float height) { return hud_eyes(width, height) && !menus_flat_frame(); }
 
 // The width a layer is laid out at: one eye's for a per-eye layer when hud_one_eye says so, else the window's. Logged
-// each time a per-eye layer is sized (when the window, its target, the output or 3D Mode changes, not every frame), but
-// not for a layer whose layout didn't take, which relayout retries once a second.
+// each time a per-eye layer is sized (when the window, its target, the output or 3D Mode changes, or a menu opens or
+// closes, not every frame), but not for a layer whose layout didn't take, which relayout retries once a second.
 static int32_t layer_width(uint8_t *layer, int32_t width, int32_t height, const char *how)
 {
     if (!hud.on || !layer || layer_kind(layer) != LAYER_PER_EYE) return width;
-    int wide = full_sbs_window((float)width, (float)height), on = wide && three_d_mode_on();
+    int wide = full_sbs_window((float)width, (float)height), eyes = wide && three_d_mode_on();
+    int on = eyes && !menus_flat_frame();
     InterlockedExchange(&hud.oneEye, on);
     for (int i = 0; i < 4; i++)
         if (hud.stuck[i].layer == layer) return on ? width / 2 : width; // retried quietly (relayout)
     if (!on) {
         plugin_log(1, "hud: per-eye layer %p %s %dx%d (the window's: %s)", (void *)layer, how, (int)width, (int)height,
-                   wide ? "3D Mode is off" : "not full SBS");
+                   !wide ? "not full SBS" : !eyes ? "3D Mode is off" : "a flat frame, such as a menu");
         return width;
     }
     plugin_log(1, "hud: per-eye layer %p %s %dx%d, one eye of the %dx%d window", (void *)layer, how, (int)(width / 2),
@@ -1658,14 +1669,16 @@ static int widen_canvas(float *block, size_t floats, float w, float h)
 }
 
 // The constant upload: an eye's ink canvas camera in a full SBS window, while the per-eye layers are laid out one eye
-// wide, goes up widened (widen_canvas, on a copy); everything else as it is.
+// wide, goes up widened (widen_canvas, on a copy); everything else as it is. It follows the layout (hud.oneEye), not
+// the frame: an eye's pass is a 3D frame's, and the render thread can still be drawing one while a menu's first flat
+// frame is noted.
 HOOK void hook_cb_upload(uint32_t slot, uint32_t size, const void *data)
 {
     if (size == INK_CAMERA_BYTES && data && hud.oneEye) {
         const float *p = (const float *)data;
         int32_t eye = *(const int32_t *)((const uint8_t *)data + INK_CAMERA_EYE);
         float w = p[INK_CAMERA_CANVAS], h = p[INK_CAMERA_CANVAS + 1];
-        if ((eye == 1 || eye == 2) && w >= 640.0f && h >= 360.0f && ink_matrix(p, w, h) && hud_one_eye(w, h)) {
+        if ((eye == 1 || eye == 2) && w >= 640.0f && h >= 360.0f && ink_matrix(p, w, h) && hud_eyes(w, h)) {
             float block[INK_CAMERA_BYTES / sizeof(float)];
             memcpy(block, data, sizeof(block));
             int copies = widen_canvas(block, INK_CAMERA_BYTES / sizeof(float), w, h);

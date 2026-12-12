@@ -423,7 +423,14 @@ it. They are attached unless the output is a 3D monitor's own. The cameras, menu
   (`x' = 2x / width - 1` over the window's width); the hook on the constant upload widens it to `4x / width - 1`, in
   every copy of the canvas matrix in the 0x360-byte camera block, for an eye's block (byte 848 = 1 or 2) only, so the
   one-eye layout fills the eye. The approach follows the Cyberpunk VR port (MIT), which does the same for its headset
-  stereo.
+  stereo. In a flat frame (a menu, the map, a loading screen, as the menu squeeze's detection sees the last frame) the
+  two layers are drawn once over the whole window, which the squeeze then shows the middle of in each eye, so there
+  they keep the window's layout, as the game has it, and are laid out one eye wide again when the world is drawn in 3D.
+  Laid out one eye wide in a menu, the game's popups (the quantity picker when crafting or buying, which the
+  notifications layer holds) sat in the window's left half, half outside what each eye sees. The canvas widening
+  follows the layout, not the frame, since the render thread can still be drawing a 3D frame when a menu's first flat
+  frame is noted. Only with `Squeeze = auto` (the default): otherwise nothing tells flat frames apart and the layers
+  stay one eye wide.
 
 Overlays drawn by other mods over the whole window aren't changed. Virtual Desktop can't show full SBS (it shows the
 wide picture as one screen), so it was tested from 5120x1440 screenshots, each half a normal 16:9 picture.
