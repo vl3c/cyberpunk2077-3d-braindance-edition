@@ -1590,19 +1590,27 @@ HOOK int64_t hook_layer_target(uint8_t *layer, int32_t width, int32_t height, vo
     return hud.targetOrig(layer, layer_width(layer, width, height, "drawn into its target at"), height, target);
 }
 
-// Lays a per-eye layer out again for this window (through its own resize and target, so the hooks pick the width), when
-// its width is the other of the window's and one eye's. A layout that doesn't take isn't tried again for a while.
+// Lays a per-eye layer out again for this window, when its width is the other of the window's and one eye's: through
+// the originals of its own resize and target (only while its slots hold the hooked functions), with the width decided
+// here once, so a menu opening or closing between the two calls can't leave them at different widths. A layout that
+// doesn't take isn't tried again for a while. Logged at level 1, or 2 when it's only a menu opening or closing (twice
+// per menu otherwise).
 static void relayout(uint8_t *layer, float width, float height)
 {
     const volatile float *own = (const volatile float *)(layer + LAYER_SIZE);
-    int have = (int)own[0], wanted = hud_one_eye(width, height) ? (int)width / 2 : (int)width;
-    if (have == wanted || !(own[1] == height) || (have != (int)width && have != (int)width / 2)) return;
-    DWORD now = GetTickCount();
+    int eyes = hud_eyes(width, height), one = eyes && !menus_flat_frame();
+    int have = (int)own[0], wanted = one ? (int)width / 2 : (int)width;
     int slot = -1, empty = -1;
     for (int i = 0; i < 4; i++) {
         if (hud.stuck[i].layer == layer) slot = i;
         else if (!hud.stuck[i].layer && empty < 0) empty = i;
     }
+    if (have == wanted) {
+        if (slot >= 0) hud.stuck[slot].layer = NULL; // laid out right by the game itself: no longer stuck
+        return;
+    }
+    if (!(own[1] == height) || (have != (int)width && have != (int)width / 2)) return;
+    DWORD now = GetTickCount();
     if (slot >= 0 && now - hud.stuck[slot].tick < HUD_RELAYOUT_MS) return;
     void *const *slots = *(void *const *const *)layer;
     if (slots[LAYER_SLOT_RESIZE] != hud.resizeFn) {
@@ -1613,10 +1621,13 @@ static void relayout(uint8_t *layer, float width, float height)
     }
     void *target = slots[LAYER_SLOT_TARGET] == hud.targetFn ? *(void *const *)(layer + LAYER_TARGET) : NULL;
     if (slot < 0)
-        plugin_log(1, "hud: per-eye layer %p is %d wide, should be %d: laying it out again%s", (void *)layer, have,
-                   wanted, target ? " (and its target)" : "");
-    ((LayerResizeFn)slots[LAYER_SLOT_RESIZE])(layer, (int32_t)width, (int32_t)height);
-    if (target) ((LayerTargetFn)slots[LAYER_SLOT_TARGET])(layer, (int32_t)width, (int32_t)height, target);
+        plugin_log(eyes ? 2 : 1, "hud: per-eye layer %p is %d wide, should be %d (%s): laying it out again%s",
+                   (void *)layer, have, wanted,
+                   one ? "one eye" : eyes ? "the window's: a flat frame, such as a menu" : "the window's",
+                   target ? " (and its target)" : "");
+    InterlockedExchange(&hud.oneEye, one);
+    hud.resizeOrig(layer, (int32_t)wanted, (int32_t)height);
+    if (target) hud.targetOrig(layer, (int32_t)wanted, (int32_t)height, target);
     if ((int)own[0] == wanted) {
         if (slot >= 0) hud.stuck[slot].layer = NULL;
         return;
@@ -1637,7 +1648,9 @@ static int64_t hud_tick(uint8_t *layer, const LayerTick *tick, void *jobs)
     if (w > 0.0f && h > 0.0f) relayout(layer, w, h);
     const volatile float *own = (const volatile float *)(layer + LAYER_SIZE);
     float ow = own[0], oh = own[1];
-    if (ow > 0.0f && oh == h && fabsf(w - 2.0f * ow) <= 2.0f) {
+    int oneEye = ow > 0.0f && oh == h && fabsf(w - 2.0f * ow) <= 2.0f;
+    InterlockedExchange(&hud.oneEye, oneEye); // the canvas widening follows the layer's real layout
+    if (oneEye) {
         LayerTick one = *tick;
         one.size[0] = ow;
         return loading.tickOrig(layer, &one, jobs);
@@ -1669,9 +1682,10 @@ static int widen_canvas(float *block, size_t floats, float w, float h)
 }
 
 // The constant upload: an eye's ink canvas camera in a full SBS window, while the per-eye layers are laid out one eye
-// wide, goes up widened (widen_canvas, on a copy); everything else as it is. It follows the layout (hud.oneEye), not
-// the frame: an eye's pass is a 3D frame's, and the render thread can still be drawing one while a menu's first flat
-// frame is noted.
+// wide, goes up widened (widen_canvas, on a copy); everything else as it is. It follows the layout (hud.oneEye, set
+// from the layer's own size each tick), not the last frame: when a menu closes, the first 3D frames are drawn before
+// the layers are laid out one eye wide again (widened, the left half of a window-wide layout would fill each eye), and
+// when one opens, the render thread can still be drawing a 3D frame laid out one eye wide.
 HOOK void hook_cb_upload(uint32_t slot, uint32_t size, const void *data)
 {
     if (size == INK_CAMERA_BYTES && data && hud.oneEye) {

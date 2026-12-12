@@ -3747,6 +3747,26 @@ TEST(a_hud_tick_lays_the_layer_out_for_the_window_while_a_menu_is_open_and_one_e
     CHECK(f_lastTick != &t);               // its own size again
 }
 
+// A resize that sees a menu open while it runs (the flat frame is noted on the render thread meanwhile).
+static int64_t resize_as_a_menu_opens(uint8_t *layer, int32_t w, int32_t h)
+{
+    f_flatFrame = 1;
+    return fake_resize_orig(layer, w, h);
+}
+
+TEST(a_relayout_decides_the_width_once_for_the_resize_and_the_target)
+{
+    hd_begin();
+    hud.resizeOrig = resize_as_a_menu_opens;
+    LayerTick t = tick_of(5120.0f, 1440.0f);
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 1);
+    CHECK_EQ_INT(f_targets, 1);
+    CHECK_EQ_INT(f_lastWidth, 2560); // the target got the resize's width, not the menu's
+    CHECK_NEAR(((float *)(f_layerHud + LAYER_SIZE))[0], 2560.0f, 0);
+    CHECK(hud.stuck[0].layer == NULL);
+}
+
 TEST(a_hud_tick_lays_the_layer_out_again_when_that_should_change)
 {
     hd_begin();

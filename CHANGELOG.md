@@ -5,7 +5,7 @@
 - Full SBS: menus keep the game's own layout for the HUD and notification layers, so the quantity picker (crafting,
   buying) is no longer pushed to the left edge and half hidden. The map's icons drifting while the map is dragged
   is likely the same cause and likely fixed too. In the 3D world the HUD is laid out one eye wide as before. Not tested
-  in game. Reported by a Nexus user with a 3D projector.
+  in game. Needs the menu squeeze in auto mode (the default). Reported by a Nexus user with a 3D projector.
 
 ## 0.6.0 (2026-11-15)
 
