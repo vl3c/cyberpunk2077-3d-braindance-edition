@@ -20,7 +20,7 @@ Patch 2.5 added a 3D Mode for a glasses-free 3D monitor, with real depth for the
 [list=1]
 [*]Install [url=https://www.nexusmods.com/cyberpunk2077/mods/2380]RED4ext[/url], then this mod with Vortex (or extract it into the game folder with [i]bin[/i], [i]engine[/i], [i]red4ext[/i] and [i]r6[/i]).[/*]
 [*]Turn on [b]3D Mode[/b] in the game's video settings. You now see two images side by side.[/*]
-[*]In your headset, show the PC screen in [b]half side-by-side[/b] 3D (Virtual Desktop: the desktop screen's 3D mode). The game must run on the monitor the headset shows.[/*]
+[*]In your headset, show the PC screen in [b]half side-by-side[/b] 3D (Virtual Desktop: the desktop screen's 3D mode). The game must run on the monitor the headset shows, set as the Windows main display.[/*]
 [/list]
 For 2D, turn 3D Mode off. [b]Uninstall:[/b] remove the mod in Vortex ([url=https://github.com/vl3c/cyberpunk2077-3d-braindance-edition#no-red4ext-uninstall-and-other-details]details[/url]).
 
@@ -51,7 +51,7 @@ For 2D, turn 3D Mode off. [b]Uninstall:[/b] remove the mod in Vortex ([url=https
 Settings and logs are in [i]bin\x64\Braindance3D[/i] (or [i]%LOCALAPPDATA%\Braindance3D[/i] if the game folder is read-only).
 [list]
 [*][b]Crash or no start after installing or a game update:[/b] disable the mod and report your game version.[/*]
-[*][b]3D Mode greyed out:[/b] check RED4ext and read [i]Braindance3D-autosetup.log[/i]. With several monitors, set [i]Monitor = primary[/i] in [i]Braindance3D-Settings.ini[/i] and play on it.[/*]
+[*][b]3D Mode greyed out or missing:[/b] check RED4ext and read [i]Braindance3D-autosetup.log[/i]. The game offers 3D Mode only when its [b]Monitor[/b] video setting is 1, the Windows main display (the game's own rule, also for the 3D monitor it was made for). To play on glasses or a display that isn't the main one, make it the main display in Windows (Settings > System > Display > Make this my main display), then pick Monitor 1 in the game.[/*]
 [*][b]Menus look wrong:[/b] set [i]Squeeze = off[/i] in the [i]Menus[/i] section of the settings file and report with [i]Braindance3D-hooks.log[/i].[/*]
 [*][b]No DLSS in the Frame Generation list with OptiScaler:[/b] set [i]FGInput = nofg[/i] and [i]FGOutput = nofg[/i] in [i]OptiScaler.ini[/i].[/*]
 [*][b]Depth inside out:[/b] use your viewer's swap-eyes option.[/*]

@@ -10,6 +10,15 @@ Samsung's Odyssey 3D monitor: right-eye render targets, stereo ray tracing and s
 3. Asks the factory for a device and checks that the device reports a display that is available and matches
    the monitor the game window is on. If any step fails, the 3D Mode setting stays greyed out.
 
+The game also offers 3D Mode only when its `OutputMonitor` video setting (Monitor in the menu) is 1. Its 3D options
+update reads that setting, asks the renderer whether output `Monitor - 1` (DXGI `EnumOutputs` on the game's adapter)
+is the 3D monitor (`IsAvailable`, then `GetMonitorRect` must equal that output's desktop rectangle), and then also
+requires `Monitor - 1 == 0`. Monitor 1 is the Windows main display, so with this stand-in 3D Mode needs the
+headset's or glasses' display to be the main display. The stand-in can't change this rule; only a patch to the
+game's code could. Seen in 2.5 (3.0.88.46235): the renderer's monitor check at RVA `0x226F850` (renderer vtable
+slot `0x468`) and the 3D options update at `0x2073C00`, whose `test ebx, ebx` / `jne` at `0x2073D68` is the Monitor 1
+check.
+
 The hidden engine config group `Odyssey3D` (set in `engine\config\platform\pc\braindance3d.ini`) controls the output:
 
 | Option | Default | This mod | Meaning |
