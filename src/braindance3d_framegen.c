@@ -1598,7 +1598,7 @@ HOOK int64_t hook_layer_target(uint8_t *layer, int32_t width, int32_t height, vo
 static void relayout(uint8_t *layer, float width, float height)
 {
     const volatile float *own = (const volatile float *)(layer + LAYER_SIZE);
-    int eyes = hud_eyes(width, height), one = eyes && !menus_flat_frame();
+    int eyes = hud_eyes(width, height), one = hud_one_eye(width, height);
     int have = (int)own[0], wanted = one ? (int)width / 2 : (int)width;
     int slot = -1, empty = -1;
     for (int i = 0; i < 4; i++) {
