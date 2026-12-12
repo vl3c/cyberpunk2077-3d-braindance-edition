@@ -99,6 +99,10 @@ Quest 3 with Virtual Desktop. Off by default.
 - **Field of View:** 90 looked most natural on a large curved screen filling the headset's view; for true scale, match
   it to how much of your view the screen fills. Your choice: the mod never changes it.
 - **Weapon Depth** still sets the weapon's depth. Motion Comfort does nothing in Fixed 3D.
+- **Without the page**, or for values past its sliders: edit `red4ext\plugins\mod_settings\user.ini` in the game
+  folder, section `[BraindanceFixedStereo]`: `Fixed = true`, `EyeGapMm` (0 to 300) and `DisplaySize` (0 to 200). The mod
+  reads it within a second or two, with the game running. The page may pull a value back into its slider's range when
+  you next press Apply there.
 
 **No comfort limits.** The game's own mode holds distant things to about 0.6% of the picture and close things to about
 0.7%; Fixed 3D doesn't, so that the scale can stay true. Close things separate much more, and a high Depth on a large

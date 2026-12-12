@@ -8,6 +8,8 @@
 - Fixed 3D: Screen size goes on past 100% (5 m), up to 200% (0.8 m), for real 3D screens such as a projector or a 3D
   TV a few metres away (150% is 2 m). The curve is the same, so a saved size keeps its distance. Not tested in game.
   Asked for by a Nexus user with a 135" projector. A size over 100% read by an older version falls back to 50%.
+- README: Fixed 3D's settings can also be edited in Mod Settings' `user.ini`, read live, including values past the
+  sliders (IPD up to 300 mm).
 
 ## 0.6.0 (2026-11-15)
 
