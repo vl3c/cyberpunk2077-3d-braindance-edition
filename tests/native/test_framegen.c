@@ -2797,7 +2797,7 @@ TEST(the_display_size_goes_on_past_the_front_row_for_physical_screens)
 {
     // The same curve past 100%: a projector a couple of metres away, a 3D monitor on a desk.
     CHECK(close_to(stereo_distance(150.0f), 2.0412f, 0.0005f));
-    CHECK(close_to(stereo_distance(175.0f), 1.3048f, 0.0005f));
+    CHECK(close_to(stereo_distance(175.0f), 1.3042f, 0.0005f));
     CHECK(close_to(stereo_distance(DISPLAY_SIZE_MAX), 0.8333f, 0.0005f));
     for (float size = 0.0f; size < DISPLAY_SIZE_MAX; size += 5.0f)
         CHECK_MSG(stereo_distance(size + 5.0f) < stereo_distance(size), "size %.0f", size);

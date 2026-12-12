@@ -94,8 +94,8 @@ Quest 3 with Virtual Desktop. Off by default.
   apart distant things are on the screen. Water reflections were checked down to 7.5 m (about 75%).
 - **A real 3D screen** (projector, 3D TV, 3D monitor): go past 100% until the screen feels as far as you sit from it:
   125% is 3.2 m, 150% is 2 m, 175% is 1.3 m, 200% is 0.8 m. Then set the depth with Depth, often well below Immersive:
-  distant things should be no further apart on the screen than your eyes. On raster, closer than 7.5 m with a high Depth,
-  water reflections can be off in one eye; a lower Depth or RT Reflections helps.
+  distant things should be no further apart on the screen than your eyes. On raster, closer than 7.5 m, water
+  reflections can be off in one eye unless Depth is very low (about 0.25x at 2 m, 0.1x at 0.8 m); RT Reflections helps.
 - **Field of View:** 90 looked most natural on a large curved screen filling the headset's view; for true scale, match
   it to how much of your view the screen fills. Your choice: the mod never changes it.
 - **Weapon Depth** still sets the weapon's depth. Motion Comfort does nothing in Fixed 3D.
@@ -103,7 +103,8 @@ Quest 3 with Virtual Desktop. Off by default.
 **No comfort limits.** The game's own mode holds distant things to about 0.6% of the picture and close things to about
 0.7%; Fixed 3D doesn't, so that the scale can stay true. Close things separate much more, and a high Depth on a large
 screen makes distant things need your eyes to turn outward. If your eyes ache, lower Depth or Screen size, or take a
-break. On a real 3D screen below 100%, the world comes far out of the screen: go past 100% (see above).
+break. On a real 3D screen, a Screen size farther away than you sit brings the world far out of the screen: go past
+100% (see above).
 
 While aiming, the game fades to flat, as it does without Fixed 3D. The HUD stays at the screen's depth, so close things
 come in front of it.

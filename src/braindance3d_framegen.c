@@ -81,8 +81,9 @@
 // 100% for a virtual screen, and on to 0.83 m at 200% for a physical one. With a convergence of about 1 m and the full
 // IPD, reflections in water stopped lining up with what they reflect in one eye (raster, tested in game), and the error
 // grew with the shift between the eyes; at 7.5 m and over they lined up. The shift is sep / conv (the slide of
-// infinity, see stereo_parallax), so a close screen with a low Depth shifts no more than the defaults do (assumed, not
-// tested): the README says so, and that RT Reflections line up at 2 m (a Nexus user's report).
+// infinity, see stereo_parallax), so a close screen shifts no more than the checked 65 mm at 7.5 m only with a very low
+// Depth: at most about 0.27x at 2 m, 0.11x at 0.83 m (assumed, not tested; the README warns about it). A Nexus user
+// reported RT Reflections lining up at 2 m.
 // For true scale the image should fill the same width on the screen as the view is wide at that distance, so infinity
 // has a parallax of exactly the eye gap. With a wider screen infinity needs the eyes to diverge.
 // Ctrl+F8 turns Fixed 3D on and off for a direct comparison, until either file next changes, and the picture says which

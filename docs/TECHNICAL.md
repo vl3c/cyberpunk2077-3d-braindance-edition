@@ -324,11 +324,12 @@ outside the projection is the cull pull-back (`0x206EAD0`), which floors the val
 
 Screen size maps 0 to 100% onto 30 m to 5 m in equal ratios (a virtual cinema screen), and goes on at the same rate
 to 200% (0.83 m) for real 3D screens: a projector or TV a few metres away (150% is 2.04 m), a 3D monitor on a desk. A
-saved size keeps its distance. With a convergence of 0.5 to 1.5 m and a 65 mm IPD at Immersive, water reflections on
+saved size keeps its distance. With a convergence of 0.5 to 1.5 m and the full IPD, water reflections on
 raster didn't line up in one eye, more so the closer it was; at 7.5 m and over they did. Screen space reflections not
 allowing for a large off-axis shift are the likely cause; not confirmed. That shift grows with `sep / conv` (the slide
-of infinity), not with `conv` alone, so a close screen with a low Depth shifts no more than the defaults: 10 mm at 2 m
-is a smaller shift than 65 mm at 12.2 m (50%). Not tested in game; a Nexus user reported RT Reflections lining up at
+of infinity), not with `conv` alone: 10 mm at 2 m is a smaller shift than 65 mm at 12.2 m (50%). To shift no more
+than the checked 65 mm at 7.5 m, a close screen needs a very low Depth: about 0.27x at 2 m, 0.11x at 0.83 m (even
+Comfort, 0.43x, is 1.6 times that shift at 2 m). Not tested in game; a Nexus user reported RT Reflections lining up at
 2 m.
 
 Ctrl+F8 flips the setting in memory only (polled about 30 times a second, on the render threads, only with the game in
