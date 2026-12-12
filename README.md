@@ -69,8 +69,7 @@ The mod sets itself up at every game start. For 2D, turn 3D Mode off in the game
 - **Output** (Mod Settings, 3D Braindance Edition): **Auto** (full SBS in a window at least 3 times as wide as high,
   half SBS otherwise), **Half SBS** or **Full SBS**. Switches at once. On a PC with a glasses-free 3D monitor's
   software, Auto keeps the monitor's own 3D, and changing to or from it needs a game restart.
-- `bin\x64\Braindance3D\Braindance3D-Settings.ini`: log level, 3D monitor (`Monitor = primary` on
-  multi-monitor PCs), output (`[Display] Output`), menu fix (`[Menus] Squeeze = auto` or `off`) and where Fixed 3D's flat weapon sits
+- `bin\x64\Braindance3D\Braindance3D-Settings.ini`: log level, 3D monitor (`Monitor`), output (`[Display] Output`), menu fix (`[Menus] Squeeze = auto` or `off`) and where Fixed 3D's flat weapon sits
   (`[Stereo] WeaponDistance`).
 - In half SBS each eye gets half the horizontal resolution, so **higher resolution looks sharper**. Rendering twice
   lowers the frame rate versus 2D.
@@ -167,8 +166,9 @@ Logs: `braindance3d.log`, `Braindance3D-autosetup.log` and `Braindance3D-hooks.l
 - **3D Mode greyed out or missing:** check RED4ext and the autosetup log. The game offers 3D Mode only when its
   **Monitor** video setting is 1, the Windows main display. This is the game's own rule, and it applies to the 3D
   monitor the mode was made for too. To play on glasses or a display that isn't the main one, make that display the
-  main display in Windows (Settings > System > Display > Make this my main display), then pick Monitor 1 in the
-  game.
+  main display in Windows (Settings > System > Display: select it, then tick Make this my main display), then pick
+  Monitor 1 in the game. If 3D Mode is still greyed out on Monitor 1, set `Monitor = primary` in
+  `Braindance3D-Settings.ini`.
 - **Menus look wrong:** set `[Menus] Squeeze = off` and report with the hooks log.
 - **Overlays look split in 3D:** Cyber Engine Tweaks' overlay during gameplay (fine over a game menu, so pause
   first), and OptiScaler's menu and FPS counter always. Turn 3D Mode off to use them; it switches live.
