@@ -81,7 +81,7 @@ test sessions the game called only the slots above, about 110 times a second for
 | --- | --- |
 | `engine\config\platform\pc\braindance3d.ini` | The engine options above |
 | `bin\x64\Braindance3D\GameLauncherData\core\Odyssey3DSDK.dll` | The SDK stand-in |
-| `bin\x64\Braindance3D\Braindance3D-Settings.ini` | Log level, monitor choice, the output (side by side or a 3D monitor's own), the menu squeeze and Fixed 3D's flat weapon |
+| `bin\x64\Braindance3D\Braindance3D-Settings.ini` | Log level, monitor choice, the output (side by side or a 3D monitor's own), the menu squeeze |
 | `bin\x64\Braindance3D\Braindance3D-Setup.ps1` | Install, uninstall and status (registry only) |
 | `bin\x64\Braindance3D\Install-Braindance3D.bat`, `Uninstall-Braindance3D.bat` | Double-click wrappers |
 | `bin\x64\Braindance3D\README.md`, `LICENSE`, `CHANGELOG.md` | Docs |
@@ -210,7 +210,7 @@ library like `GpuApi::Present`:
 | --- | --- |
 | 3D Mode handler | Marks that it's running; afterwards clears Frame Generation's greyed flag when it was kept, and tells the menu squeeze which way 3D Mode was set |
 | `SetFrameGeneration` | Skips the handler's Off when Frame Generation is DLSS (and the setting's list offers it: an RTX 40 or 50), FSR3 (FSR 3.1, every GPU), FSR4 (AMD's AI frame generation on RX 9000, untested), XESS (Intel Arc, untested), or Off while one of those can be picked. Before the list is built, the saved value decides alone. Values it doesn't know keep the game's rule (Off, greyed out), as do FSR3 and FSR4 if the FSR checks at start-up failed, XESS if the XeSS checks failed, and Off when nothing in the list runs in 3D (for example no DLSS, because OptiScaler holds DLSS-G, and the FSR checks failed) |
-| `FlagCompute` | FlagCompute sets each of the three features as "decision && !stereo": test the decision (the game's own for the view, from its inline checks), `jz` clear, test stereo, `jnz` clear, set. While SBSDebug is on the plugin opens the three `jnz` clear (their rel8 `07` becomes `00`, so they fall through to the set: the game's decision without the stereo rule) and puts them back while it's off. The bytes change only when SBSDebug does (once, at start), before the original runs. FlagCompute runs for several views at once on worker threads: each byte is one write, and either value is a whole jump to a place the game's own code jumps to. FSR covers FSR3 and FSR4 alike: both run through the same FidelityFX frame generation DLL |
+| `FlagCompute` | FlagCompute sets each of the three features as "decision && !stereo": test the decision (the game's own for the view, from its inline checks), `jz` clear, test stereo, `jnz` clear, set. While SBSDebug is on the plugin opens the three `jnz` clear (their rel8 `07` becomes `00`, so they fall through to the set: the game's decision without the stereo rule) and puts them back while it's off. The bytes change only when SBSDebug does (once, at start), before the original runs. FlagCompute runs for several views at once on worker threads: each byte is one write, the displacement inside a single `jnz`, so another core runs either the old or the new jump, never a mix, and either is a whole jump to a place the game's own code jumps to. A byte that doesn't hold the value it should before a change (another mod's patch, say) is left as it is and logged once. FSR covers FSR3 and FSR4 alike: both run through the same FidelityFX frame generation DLL |
 
 They change nothing unless `[Odyssey3D] SBSDebug` is on (read on every call), so a real 3D monitor (see above) keeps the
 game's rule. Each is entered through a small assembly thunk that keeps `rcx`, `rdx`, `r8`-`r11` and `xmm0`-`xmm5`:
@@ -276,8 +276,9 @@ any eye camera exists), with the game's bool lookup (`find(group(root(), group),
 found by the screen effects checks) and its list lookup (found by the frame generation checks); the hook on the
 render threads only reads them. The lookups stop the game on a name they don't know, so only names the 2.51 game has
 are asked for (all are in its `r6\config\settings` options). Each change is logged (`gun: ray tracing is on (...)` /
-`gun: no path tracing, RT Lighting or RT shadows`). If the getter's check fails, or those lookups weren't found at
-load, the getter isn't hooked and the weapon keeps the game's depth, also under ray tracing. If CDPR fixes the
+`gun: no path tracing, RT Lighting or RT shadows`). If the getter's check fails, the getter isn't hooked and the
+weapon keeps the game's depth, also under ray tracing and with Fixed 3D. If those lookups weren't found at load, the
+getter is hooked for Fixed 3D only, and the weapon keeps the game's depth under ray tracing. If CDPR fixes the
 ray-traced first-person lighting in stereo, this can go.
 
 ## Fixed 3D
@@ -308,15 +309,17 @@ The separation is the IPD, times `s` (Depth through the game's curve, object `+0
 the game's aim fade. In 2.51 the stereo update takes the separation's target to 0 while its aim flag (object `+0x5A8`)
 is set, and the separation follows it there and back with the game's own smoothing; there's no fade factor to read
 (2.5 had one, read as the weapon's separation over its base). So from the moment aiming begins the fade is the game's
-separation over what it was just before, until it's back, or for at most 2 seconds after aiming ended (the game's
-target may have moved meanwhile). If the aim flag's check fails, only "the game's separation is 0" counts. Not yet
-tested in game on 2.51.
+separation over what it was just before, until it's back. If it isn't back 2 seconds after aiming ended (the game's
+target may have moved meanwhile), the fade ramps on to 1 over 0.3 s instead of jumping; aiming again during that ramp
+goes on from where the ramp is. The game's separation is followed with Fixed 3D off too, so Ctrl+F8 while aiming
+fades from the right value. If the aim flag's check fails, only "the game's separation is 0" counts. Not yet tested in
+game on 2.51.
 
 The weapon gets the same convergence (its `+0x458` slot is the convergence getter) and, at Weapon Depth 1, half the
 separation, scaled by Weapon Depth (object `+0x70`, read from the game). Under ray tracing in side by side its gap is 0
 (above). Up to 2.5 the flat weapon got a slide instead, a negative gap set by `[Stereo] WeaponDistance`; in 2.51 the
-gap places the weapon's eye cameras themselves, so that slide would put them crossed and far apart, and
-`WeaponDistance` has no effect. 2.51 no longer reads the `WeaponConvergenceDistance` config var, so the plugin leaves
+gap places the weapon's eye cameras themselves, so that slide would put them crossed and far apart, and the setting is
+gone. 2.51 no longer reads the `WeaponConvergenceDistance` config var, so the plugin leaves
 it alone.
 
 The close end stops at 5 m on purpose. With a convergence of 0.5 to 1.5 m, water reflections on raster didn't line up in
@@ -337,7 +340,7 @@ Before attaching, the plugin checks both getters (their start, the renderer glob
 they read). If either doesn't match, nothing is hooked and stereo stays as the game sets it. The aim flag in the stereo
 update, and Depth and Weapon Depth in the settings setter (`RVA 0x345D8E0`), are checked separately, and so is the
 stereo update's start for the log's stub: losing one only loses that part. The settings are read at start and
-whenever `Braindance3D-Settings.ini` or Mod Settings' `user.ini` changes, checked once a second while the world is
+whenever Mod Settings' `user.ini` changes, checked once a second while the world is
 rendered.
 
 The game's own limits, which Fixed 3D leaves behind, are in its stereo update (`RVA 0x345BEE0`): far
@@ -426,7 +429,9 @@ it. They are attached unless the output is a 3D monitor's own. The cameras, menu
   layout fills the eye. In 2.51 the camera constants builder (`RVA 0x3487D30`) maps the constant buffer with the
   generic map (`RVA 0x38E9320`), copies its block in from its stack and unmaps it (2.5 had an upload function); the
   hook is on the map, and changes the builder's block before the copy, only when the map was called from there (its
-  return address). The approach follows the Cyberpunk VR port (MIT), which does the same for its headset
+  return address, which the hook's thunk passes it as a fifth argument; the map gets all four of its own as the caller
+  passed them). If another mod hooks the map after this one, the caller seen is its detour, so the canvas just isn't
+  widened. The approach follows the Cyberpunk VR port (MIT), which does the same for its headset
   stereo.
 
 Overlays drawn by other mods over the whole window aren't changed. Virtual Desktop can't show full SBS (it shows the

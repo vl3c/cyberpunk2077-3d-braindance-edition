@@ -1137,13 +1137,101 @@ TEST(flag_compute_leaves_the_games_decision_otherwise)
 TEST(a_failed_protection_change_is_logged_once)
 {
     ft_begin();
-    // Code the rule can't make writable: an address outside any allocation.
-    fg.clearJumps[0] = fg.clearJumps[1] = fg.clearJumps[2] = (uint8_t *)(uintptr_t)0x10;
+    // Code the rule can't make executable and writable: a view of a section created without execute access.
+    HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, NULL);
+    REQUIRE(section != NULL);
+    uint8_t *view = (uint8_t *)MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 4096);
+    REQUIRE(view != NULL);
+    view[0] = view[1] = view[2] = CLEAR_JNZ_GAME;
+    fg.clearJumps[0] = view;
+    fg.clearJumps[1] = view + 1;
+    fg.clearJumps[2] = view + 2;
     run_flags();
     CHECK(strstr(ft_log, "couldn't change FlagCompute's stereo rule") != NULL);
+    CHECK_EQ_INT(view[0], CLEAR_JNZ_GAME);
     ft_log[0] = 0;
     run_flags();
     CHECK(strstr(ft_log, "couldn't change") == NULL);
+    UnmapViewOfFile(view);
+    CloseHandle(section);
+}
+
+// Runs the game's clear sequence (its pattern's exact bytes) with the decision and the stereo flag in its registers and
+// its jnz's displacement set to rel8, and returns the feature bits it stores.
+typedef void (*ClearRunFn)(uint64_t *out, uint64_t decision, uint64_t stereo);
+static uint64_t run_clear(const char *pattern, int jnz, uint8_t rel8, int decision, int stereo)
+{
+    // mov rdi,rcx (where it stores, [rdi+8]); mov rbp,r8 (stereo: bpl); mov r9,rdx / rcx,rdx / r8,rdx (the decision in
+    // r9b, cl or r8b, whichever the clear tests); xor edx,edx (the bits)
+    static const uint8_t prologue[] = { 0x55, 0x57, 0x48, 0x89, 0xCF, 0x4C, 0x89, 0xC5, 0x49, 0x89, 0xD1,
+                                        0x48, 0x89, 0xD1, 0x49, 0x89, 0xD0, 0x31, 0xD2 };
+    static const uint8_t epilogue[] = { 0x5F, 0x5D, 0xC3 }; // pop rdi; pop rbp; ret
+    uint8_t *code = (uint8_t *)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!code) return ~0ull;
+    memset(code, 0xCC, 4096);
+    memcpy(code, prologue, sizeof(prologue));
+    uint8_t *clear = code + sizeof(prologue);
+    uint8_t *end = put(clear, pattern);
+    clear[jnz] = rel8;
+    memcpy(end, epilogue, sizeof(epilogue));
+    FlushInstructionCache(GetCurrentProcess(), code, 4096);
+    uint64_t out[2] = { 0, 0 };
+    ((ClearRunFn)(void *)code)(out, (uint64_t)decision, (uint64_t)stereo);
+    VirtualFree(code, 0, MEM_RELEASE);
+    return out[1];
+}
+
+TEST(an_open_clear_sets_the_feature_from_the_decision_alone)
+{
+    const struct { const char *pattern; int jnz, bit; } clears[3] = {
+        { AOB_FLAG_CLEAR, CLEAR_JNZ, FEATURE_DLSSG - 64 },
+        { AOB_FLAG_CLEAR_FSR, CLEAR_FSR_JNZ, FEATURE_FSR_FG - 64 },
+        { AOB_FLAG_CLEAR_XESS, CLEAR_JNZ, FEATURE_XESS_FG - 64 },
+    };
+    for (int c = 0; c < 3; c++) {
+        uint8_t bytes[128], mask[128];
+        aob_parse(clears[c].pattern, bytes, mask, (int)sizeof(bytes));
+        CHECK_MSG(bytes[clears[c].jnz - 1] == 0x75 && bytes[clears[c].jnz] == CLEAR_JNZ_GAME, "clear %d: no jnz 07", c);
+        for (int d = 0; d < 2; d++)
+            for (int s = 0; s < 2; s++) {
+                uint64_t want = 1ull << clears[c].bit;
+                uint64_t game = run_clear(clears[c].pattern, clears[c].jnz, CLEAR_JNZ_GAME, d, s);
+                uint64_t open = run_clear(clears[c].pattern, clears[c].jnz, CLEAR_JNZ_OPEN, d, s);
+                CHECK_MSG(game == (d && !s ? want : 0), "clear %d, decision %d, stereo %d: game's %llx", c, d, s,
+                          (unsigned long long)game);
+                CHECK_MSG(open == (d ? want : 0), "clear %d, decision %d, stereo %d: open %llx", c, d, s,
+                          (unsigned long long)open);
+            }
+    }
+}
+
+TEST(a_clear_holding_another_value_is_left_alone)
+{
+    ft_begin();
+    f_flag[AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ] = 0x05; // another mod's patch, say
+    run_flags();
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], CLEAR_JNZ_OPEN);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ], 0x05);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_XESS + CLEAR_JNZ], CLEAR_JNZ_OPEN);
+    CHECK(strstr(ft_log, "FlagCompute's FSR stereo clear holds 05, not 07: left as it is") != NULL);
+    CHECK(fg.clearJumps[1] == NULL);
+    // Back to the game's rule: only what was opened is put back, and the other byte isn't looked at again.
+    ft_log[0] = 0;
+    set_sbs_debug(0);
+    run_flags();
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], CLEAR_JNZ_GAME);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ], 0x05);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_XESS + CLEAR_JNZ], CLEAR_JNZ_GAME);
+    CHECK(strstr(ft_log, "holds") == NULL);
+    // Restoring checks too: a byte someone else changed while open is left.
+    set_sbs_debug(1);
+    run_flags();
+    f_flag[AT_FLAG_CLEAR + CLEAR_JNZ] = 0x20;
+    set_sbs_debug(0);
+    run_flags();
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], 0x20);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_XESS + CLEAR_JNZ], CLEAR_JNZ_GAME);
+    CHECK(strstr(ft_log, "FlagCompute's DLSS-G stereo clear holds 20, not 00") != NULL);
 }
 
 TEST(the_rule_keeps_the_last_error)
@@ -1248,6 +1336,7 @@ TEST(thunks_keep_the_callers_registers_and_return_the_result)
     CHECK(strstr(ft_log, "kept and choosable") != NULL);
     // The weapon separation getter (rcx is a test value: the fake original doesn't read it).
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     CHECK(check_float_thunk_keeps_registers((void *)bd3d_thunk_weapon_sep, 0x2222222222222222ull) == 0.017f);
 }
 
@@ -1673,10 +1762,9 @@ TEST(the_gun_hook_isnt_attached_when_the_game_code_changed)
         "the weapon separation getter doesn't match",
         "the renderer global didn't resolve into the game exe",
         "the SBSDebug var wasn't found",
-        "the ray tracing settings can't be read",
         "couldn't hook the weapon separation getter",
     };
-    for (int k = 0; k < 6; k++) {
+    for (int k = 0; k < 5; k++) {
         gun_begin();
         ResolveFn resolve = fake_resolve;
         switch (k) {
@@ -1684,14 +1772,28 @@ TEST(the_gun_hook_isnt_attached_when_the_game_code_changed)
         case 1: put_rel32(f_sep + GETTER_RENDERER + 7, f_other); break; // another global
         case 2: resolve = resolve_without_the_renderer; break;
         case 3: fg.sbsVar = NULL; break;
-        case 4: fg.boolFind = NULL; break; // the frame generation or screen effects checks failed
-        case 5: f_attachFails = 1; break;
+        case 4: f_attachFails = 1; break;
         }
         CHECK_MSG(attach_gun(NULL, &f_hooking, resolve) == 0, "case %d attached", k);
         CHECK_MSG(fg.sepOrig == NULL, "case %d", k);
         CHECK_MSG(strstr(ft_log, logs[k]) != NULL, "case %d: no \"%s\" in:\n%s", k, logs[k], ft_log);
         CHECK(strstr(ft_log, "the weapon keeps the game's depth, also under path tracing") != NULL);
     }
+}
+
+TEST(without_the_settings_lookups_the_gun_hook_is_for_fixed_3d_only)
+{
+    gun_begin();
+    fg.boolFind = NULL; // the frame generation or screen effects checks failed
+    CHECK_EQ_INT(attach_gun(NULL, &f_hooking, fake_resolve), 1);
+    CHECK(fg.sepOrig == (CameraFloatFn)(void *)f_sep);
+    CHECK_EQ_INT(fg.rtRule, 0);
+    CHECK(strstr(ft_log, "gun: weapon separation hooked") != NULL);
+    CHECK(strstr(ft_log, "for Fixed 3D only: the ray tracing settings can't be read") != NULL);
+    // In side by side the weapon keeps the game's separation (no ray tracing rule), and the vars aren't looked for.
+    fg.sepOrig = fake_weapon_sep;
+    CHECK(hook_weapon_sep(NULL) == 0.017f);
+    CHECK(strstr(ft_log, "eye gap is 0") == NULL);
 }
 
 // Turns one ray tracing setting on: RT_BOOLS[i], or RT Lighting for RT_LIGHTING.
@@ -1713,6 +1815,7 @@ TEST(each_listed_ray_tracing_setting_takes_the_weapons_eye_gap_to_0)
         const char *name = i < RT_BOOL_COUNT ? RT_BOOLS[i] : "RayTracedLighting";
         ft_begin();
         fg.sepOrig = fake_weapon_sep;
+        fg.rtRule = 1;
         f_rtBools[RT_MASTER][BOOL_SETTING_VALUE] = 1;
         rt_on(i);
         CHECK_MSG(weapon_sep() == 0.0f, "%s", name);
@@ -1734,6 +1837,7 @@ TEST(rt_reflections_keep_the_weapons_depth)
     CHECK(localShadows);
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     f_rtBools[RT_MASTER][BOOL_SETTING_VALUE] = 1; // ray tracing on, with only Reflections (not looked at)
     CHECK(weapon_sep() == 0.017f);
     CHECK(strstr(ft_log, LOG_GAP_ZERO) == NULL);
@@ -1745,11 +1849,13 @@ TEST(with_the_ray_tracing_switch_off_only_path_tracing_counts)
     for (int i = RT_PATH + 1; i <= RT_LIGHTING; i++) {
         ft_begin();
         fg.sepOrig = fake_weapon_sep;
+        fg.rtRule = 1;
         rt_on(i);
         CHECK_MSG(weapon_sep() == 0.017f, "%s", i < RT_BOOL_COUNT ? RT_BOOLS[i] : "RayTracedLighting");
     }
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     rt_on(RT_PATH); // path tracing has a switch of its own
     CHECK(weapon_sep() == 0.0f);
     CHECK(strstr(ft_log, "gun: ray tracing is on (RayTracedPathTracing)") != NULL);
@@ -1759,6 +1865,7 @@ TEST(the_weapon_follows_the_ray_tracing_settings_as_they_change)
 {
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     CHECK(weapon_sep() == 0.017f); // ray tracing off: the game's value
     f_rtBools[RT_MASTER][BOOL_SETTING_VALUE] = 1;
     rt_on(2); // Sun Shadows
@@ -1780,6 +1887,7 @@ TEST(the_ray_tracing_settings_are_found_when_3d_mode_goes_on)
 {
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0; // not found yet
     CHECK(weapon_sep() == 0.0f);
@@ -1813,6 +1921,7 @@ TEST(without_the_games_lookups_the_weapons_eye_gap_is_0)
 {
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
     fg.var = fake_find_nothing; // RT Lighting not found
@@ -1828,6 +1937,7 @@ TEST(rt_lightings_off_is_found_by_name)
     static const char *const names[] = { "Psycho", "Off", "Medium", "Ultra" }; // a made-up order
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     for (int i = 0; i < 4; i++) put_cstring(values[i], names[i]);
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
@@ -1847,6 +1957,7 @@ TEST(rt_lighting_without_off_keeps_the_weapon_flat)
 {
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
     *(uint32_t *)(f_rtLighting + SETTING_VALUES + 0xC) = 0; // an empty list
@@ -1862,6 +1973,7 @@ TEST(rt_lighting_with_other_values_but_no_off_keeps_the_weapon_flat)
 {
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
     uint8_t *values = *(uint8_t **)(f_rtLighting + SETTING_VALUES);
@@ -1876,6 +1988,7 @@ TEST(without_sbs_debug_the_settings_arent_read)
 {
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
     set_sbs_debug(0);
@@ -1888,6 +2001,7 @@ TEST(the_weapon_separation_thunk_returns_the_hooks_answer)
 {
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     CHECK(bd3d_thunk_weapon_sep(NULL) == 0.017f);
     rt_on(RT_PATH);
     CHECK(bd3d_thunk_weapon_sep(NULL) == 0.0f);
@@ -2091,7 +2205,6 @@ static void stereo_begin(void)
     OD_SET(OD_DEPTH, 1.0f); // Immersive
     stereo.sep = 0.065f;
     stereo.conv = 20.0f;
-    stereo.weaponDistance = 1.0f;
     OD_SET(OD_WEAPON_DEPTH, 1.0f);
     OD_SET(OD_SEP, 0.05f);
     OD_SET(OD_CONV, 3.0f);
@@ -2178,6 +2291,7 @@ TEST(on_a_3d_monitor_the_weapon_keeps_its_eye_cameras)
 {
     stereo_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     ((uint8_t *)f_sbsVar)[VAR_VALUE] = 0;
     CHECK(hook_weapon_sep(NULL) == 0.017f); // Fixed off: the game's, ray tracing or not
     rt_on(RT_PATH);
@@ -2219,8 +2333,76 @@ TEST(the_fade_ends_a_while_after_aiming_ends)
     OD_SET(OD_SEP, 0.01f); // the game's target moved meanwhile: it never gets back to 50 mm
     CHECK(near_float(hook_camera_sep(NULL), 0.013f));
     stereo.aimEnded = GetTickCount() - FADE_BACK_MS - 100;
+    CHECK(near_float(hook_camera_sep(NULL), 0.013f)); // the end ramps from here: no jump
+    CHECK(stereo.rampStart != 0);
+    stereo.rampStart = GetTickCount() - FADE_RAMP_MS / 2;
+    float half = hook_camera_sep(NULL); // halfway from 0.2 to 1 of 65 mm: 39 mm (and a tick's worth more)
+    CHECK_MSG(half > 0.038f && half < 0.044f, "%f", half);
+    CHECK_EQ_INT(stereo.fading, 1);
+    stereo.rampStart = GetTickCount() - FADE_RAMP_MS - 1;
     CHECK(near_float(hook_camera_sep(NULL), 0.065f));
     CHECK_EQ_INT(stereo.fading, 0);
+    CHECK(near_float(hook_camera_sep(NULL), 0.065f)); // 10 mm is the game's new normal
+}
+
+TEST(a_steady_change_never_jumps_by_more_than_the_ramp)
+{
+    stereo_begin();
+    stereo.fixed = 1;
+    hook_camera_sep(NULL);
+    f_od[OD_AIM] = 1;
+    OD_SET(OD_SEP, 0.0f);
+    hook_camera_sep(NULL);
+    f_od[OD_AIM] = 0;
+    OD_SET(OD_SEP, 0.01f);
+    hook_camera_sep(NULL);
+    stereo.aimEnded = GetTickCount() - FADE_BACK_MS - 100;
+    float last = hook_camera_sep(NULL), worst = 0.0f;
+    for (int i = 0; i < 40 && stereo.fading; i++) {
+        Sleep(10);
+        float now = hook_camera_sep(NULL);
+        if (now - last > worst) worst = now - last;
+        CHECK(now >= last);
+        last = now;
+    }
+    CHECK_EQ_INT(stereo.fading, 0);
+    CHECK(near_float(last, 0.065f));
+    CHECK_MSG(worst < 0.065f * 0.8f * 40.0f / FADE_RAMP_MS + 0.002f, "a step of %.1f mm", 1000.0f * worst);
+}
+
+TEST(aiming_again_while_the_end_ramps_goes_on_from_the_ramp)
+{
+    stereo_begin();
+    stereo.fixed = 1;
+    hook_camera_sep(NULL);
+    f_od[OD_AIM] = 1;
+    OD_SET(OD_SEP, 0.0f);
+    hook_camera_sep(NULL);
+    f_od[OD_AIM] = 0;
+    OD_SET(OD_SEP, 0.01f);
+    hook_camera_sep(NULL);
+    stereo.aimEnded = GetTickCount() - FADE_BACK_MS - 100;
+    hook_camera_sep(NULL);
+    stereo.rampStart = GetTickCount() - FADE_RAMP_MS / 2;
+    float ramp = hook_camera_sep(NULL) / 0.065f;
+    f_od[OD_AIM] = 1; // aiming again: the game's separation goes down from 10 mm
+    float again = hook_camera_sep(NULL);
+    CHECK_MSG(again > 0.065f * ramp - 0.004f && again < 0.065f * ramp + 0.004f, "%f after %f", again, 0.065f * ramp);
+    CHECK_EQ_INT(stereo.rampStart, 0);
+    OD_SET(OD_SEP, 0.005f); // half of it
+    float half = hook_camera_sep(NULL);
+    CHECK_MSG(half > 0.5f * again - 0.002f && half < 0.5f * again + 0.002f, "%f", half);
+}
+
+TEST(fixed_3d_turned_on_while_aiming_fades_from_before_aiming)
+{
+    stereo_begin();
+    CHECK(hook_camera_sep(NULL) == 0.05f); // Fixed off: the game's; its 50 mm (the object's) noted
+    f_od[OD_AIM] = 1;
+    OD_SET(OD_SEP, 0.025f);
+    CHECK(hook_camera_sep(NULL) == 0.05f); // still the getter's (the stand-in's doesn't move)
+    stereo.fixed = 1; // Ctrl+F8 while aiming
+    CHECK(near_float(hook_camera_sep(NULL), 0.0325f)); // halfway, as the game
 }
 
 TEST(without_the_aim_flag_only_faded_right_out_is_seen)
@@ -2238,6 +2420,7 @@ TEST(the_weapon_gets_the_fixed_separation_and_none_under_ray_tracing)
 {
     stereo_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     CHECK(hook_weapon_sep(NULL) == 0.017f); // Fixed off: the game's
     stereo.fixed = 1;
     CHECK(near_float(hook_weapon_sep(NULL), 0.065f * FIXED_REAL_WEAPON));
@@ -2251,6 +2434,7 @@ TEST(the_weapon_depth_slider_scales_the_weapons_parallax)
 {
     stereo_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     stereo.fixed = 1;
     OD_SET(OD_WEAPON_DEPTH, 0.5f);
     CHECK(near_float(hook_weapon_sep(NULL), 0.0325f * FIXED_REAL_WEAPON));
@@ -2299,23 +2483,19 @@ static void touch_later(const wchar_t *path, const FILETIME *seen)
 TEST(the_page_sets_fixed_mode_the_eye_gap_and_the_distance)
 {
     stereo_begin();
-    wchar_t dir[MAX_PATH], ini[MAX_PATH], mod[MAX_PATH];
+    wchar_t dir[MAX_PATH], mod[MAX_PATH];
     GetTempPathW(MAX_PATH, dir);
     wcscat(dir, L"bd3d-stereo-mod-test");
     CreateDirectoryW(dir, NULL);
-    _snwprintf(ini, MAX_PATH, L"%ls\\Braindance3D-Settings.ini", dir);
     _snwprintf(mod, MAX_PATH, L"%ls\\user.ini", dir);
     DeleteFileW(mod);
-    write_stereo_ini(ini, "[Stereo]\r\nWeaponDistance = 2\r\n");
     stereo_settings_load(dir);
     wcscpy(stereo.modIni, mod);
-    stereo.iniTime.dwLowDateTime = 0; // read again, with the test's file
     force_tick();
     hook_camera_sep(NULL);
     CHECK_EQ_INT(stereo.fixed, 0);    // nothing applied yet: the same defaults as the page
     CHECK(near_float(stereo.sep, FIXED_SEP_DEFAULT));
     CHECK(near_float(stereo.conv, 12.24745f));
-    CHECK(stereo.weaponDistance == 2.0f);
     CHECK(strstr(ft_log, "nothing applied on the page yet") != NULL);
     write_stereo_ini(mod, "[SomeOtherMod]\r\nFixed = true\r\n[BraindanceFixedStereo]\r\nFixed = true\r\n"
                           "EyeGapMm = 80.000000\r\nDisplaySize = 100.000000\r\n");
@@ -2324,7 +2504,6 @@ TEST(the_page_sets_fixed_mode_the_eye_gap_and_the_distance)
     CHECK_EQ_INT(stereo.fixed, 1);
     CHECK(near_float(stereo.sep, 0.08f));
     CHECK(near_float(stereo.conv, SCREEN_LARGEST));
-    CHECK(stereo.weaponDistance == 2.0f); // not on the page
     force_tick();
     ft_log[0] = 0;
     hook_camera_sep(NULL);                // nothing changed: not read again
@@ -2337,12 +2516,7 @@ TEST(the_page_sets_fixed_mode_the_eye_gap_and_the_distance)
     CHECK(near_float(stereo.sep, FIXED_SEP_DEFAULT)); // a bad value: the default
     CHECK(near_float(stereo.conv, 12.24745f));
     CHECK(strstr(ft_log, "[BraindanceFixedStereo] EyeGapMm = '9999'") != NULL);
-    write_stereo_ini(ini, "[Stereo]\r\nWeaponDistance = x\r\n");
-    touch_later(ini, &stereo.iniTime);
-    force_tick();
-    hook_camera_sep(NULL);
-    CHECK(stereo.weaponDistance == FIXED_WEAPON_DEFAULT);
-    DeleteFileW(ini);
+    CHECK(strstr(ft_log, "WeaponDistance") == NULL); // gone since 2.51
     DeleteFileW(mod);
     RemoveDirectoryW(dir);
 }
@@ -2518,6 +2692,7 @@ TEST(depth_changes_the_weapon_with_the_world_and_keeps_the_ipd)
 {
     fixed_at(0.065f, 15.0f);
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     OD_SET(OD_DEPTH, 0.5f);
     CHECK(near_float(hook_weapon_sep(NULL), 0.0325f * FIXED_REAL_WEAPON));
     CHECK(stereo.sep == 0.065f);
@@ -2541,6 +2716,7 @@ TEST(the_real_weapon_gets_about_10_mm_at_immersive)
 {
     fixed_at(0.065f, 15.0f);
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     OD_SET(OD_WEAPON_DEPTH, 0.3f);
     CHECK(close_to(1000.0f * hook_weapon_sep(NULL), 9.75f, 0.05f));
 }
@@ -2614,7 +2790,6 @@ TEST(without_the_settings_file_fixed_stays_off)
     CHECK_EQ_INT(stereo.fixed, 0);
     CHECK(near_float(stereo.sep, FIXED_SEP_DEFAULT)); // Ctrl+F8 still has sane values to work with
     CHECK(near_float(stereo.conv, 12.24745f));
-    CHECK(stereo.weaponDistance == FIXED_WEAPON_DEFAULT);
     stereo_key(1);
     CHECK(near_float(hook_camera_conv(NULL), 12.24745f));
 }
@@ -3168,7 +3343,7 @@ static LayerTick f_tickSeen;
 static _Alignas(16) uint8_t f_frame[CONSTS_BLOCK_FROM_BUFFER + 16];
 static _Alignas(16) uint8_t f_mapped[INK_CAMERA_BYTES]; // where the map says to copy to
 static void *f_mapBuffer;
-static uintptr_t f_mapRet;
+static uintptr_t f_mapRdx;
 static uint32_t f_mapOffset, f_mapSize;
 static void *frame_buffer(void) { return f_frame + CONSTS_BLOCK_FROM_BUFFER; }
 
@@ -3197,11 +3372,11 @@ static int64_t fake_target_orig(uint8_t *layer, int32_t w, int32_t h, void *targ
 // The layer's own slots, as the game's are: the hooked functions.
 static int64_t slot_resize(uint8_t *layer, int32_t w, int32_t h) { return hook_layer_resize(layer, w, h); }
 static int64_t slot_target(uint8_t *layer, int32_t w, int32_t h, void *t) { return hook_layer_target(layer, w, h, t); }
-static void *fake_map(void *buffer, uintptr_t ret, uint32_t offset, uint32_t size)
+static void *fake_map(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t size)
 {
     f_maps++;
     f_mapBuffer = buffer;
-    f_mapRet = ret;
+    f_mapRdx = rdx;
     f_mapOffset = offset;
     f_mapSize = size;
     return f_mapped;
@@ -3466,7 +3641,6 @@ TEST(the_layer_tick_reads_the_settings_again_so_output_switches_anywhere)
     _snwprintf(mod, MAX_PATH, L"%ls\\user.ini", dir);
     write_stereo_ini(mod, "[BraindanceFixedStereo]\r\nOutput = Auto\r\n");
     wcscpy(stereo.modIni, mod);
-    stereo.ini[0] = 0;
     stereo.busy = 0;
     framegen_set_output_auto(OUTPUT_SBS);
     stereo_read_settings(); // what start-up read
@@ -3538,7 +3712,8 @@ static float *ink_block(float w, float h, int eye)
 }
 
 // The builder's map of its block.
-static void *map_block(void) { return hook_cb_map(frame_buffer(), hud.mapReturn, 0, INK_CAMERA_BYTES); }
+#define F_RDX 0x5151515151515151ull // the builder's rdx, which the map gets as it is
+static void *map_block(void) { return hook_cb_map(frame_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn); }
 
 TEST(an_eye_canvas_camera_maps_half_the_canvas_to_the_eye)
 {
@@ -3548,7 +3723,7 @@ TEST(an_eye_canvas_camera_maps_half_the_canvas_to_the_eye)
     CHECK_EQ_PTR(map_block(), f_mapped);
     CHECK_EQ_INT(f_maps, 1);
     CHECK_EQ_PTR(f_mapBuffer, frame_buffer());
-    CHECK(f_mapRet == hud.mapReturn);
+    CHECK(f_mapRdx == F_RDX);
     CHECK(f_mapOffset == 0 && f_mapSize == INK_CAMERA_BYTES);
     const int at[5] = { 0, 32, 48, 64, 112 };
     for (int i = 0; i < 5; i++) {
@@ -3582,15 +3757,17 @@ TEST(other_constant_blocks_are_mapped_as_they_are)
     map_block();
     CHECK_NEAR(b[0], 2.0f / 5120.0f, 0);
     ink_block(5120.0f, 1440.0f, 1);
-    hook_cb_map(frame_buffer(), hud.mapReturn, 0, 0x100); // another size
-    hook_cb_map(frame_buffer(), hud.mapReturn, 0x10, INK_CAMERA_BYTES); // another place in the buffer
-    hook_cb_map(frame_buffer(), hud.mapReturn + 1, 0, INK_CAMERA_BYTES); // another caller: its own frame
-    hook_cb_map(NULL, hud.mapReturn, 0, INK_CAMERA_BYTES);
+    hook_cb_map(frame_buffer(), F_RDX, 0, 0x100, hud.mapReturn); // another size
+    hook_cb_map(frame_buffer(), F_RDX, 0x10, INK_CAMERA_BYTES, hud.mapReturn); // another place in the buffer
+    hook_cb_map(frame_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn + 1); // another caller: its own frame
+    hook_cb_map(frame_buffer(), hud.mapReturn, 0, INK_CAMERA_BYTES, 0); // the return address in rdx means nothing
+    hook_cb_map(NULL, F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn);
     CHECK_NEAR(((float *)f_frame)[0], 2.0f / 5120.0f, 0);
     hud.oneEye = 0; // the HUD is laid out over the window
     map_block();
     CHECK_NEAR(((float *)f_frame)[0], 2.0f / 5120.0f, 0);
-    CHECK_EQ_INT(f_maps, 9);
+    CHECK_EQ_INT(f_maps, 10);
+    CHECK(f_mapRdx == F_RDX);
     CHECK(strstr(ft_log, "canvas camera widened") == NULL);
 }
 
@@ -3600,21 +3777,27 @@ extern char ft_map_ret[];
 __asm__(".text\n.globl ft_call_map\nft_call_map:\nsub $0x28, %rsp\ncall bd3d_thunk_cb_map\n"
         ".globl ft_map_ret\nft_map_ret:\nadd $0x28, %rsp\nret\n");
 
-TEST(the_map_thunk_passes_the_callers_return_address)
+TEST(the_map_thunk_passes_the_callers_return_address_and_its_rdx)
 {
     hd_begin();
     hud.oneEye = 1;
     hud.mapReturn = (uintptr_t)ft_map_ret;
     const float *b = ink_block(5120.0f, 1440.0f, 1);
     CHECK_EQ_PTR(ft_call_map(frame_buffer(), 0x1111, 0, INK_CAMERA_BYTES), f_mapped);
-    CHECK(f_mapRet == (uintptr_t)ft_map_ret);
+    CHECK(f_mapRdx == 0x1111); // the original gets the caller's rdx
     CHECK_EQ_PTR(f_mapBuffer, frame_buffer());
-    CHECK_NEAR(b[0] * 2560.0f + b[3], 1.0f, 1e-5); // widened
-    // The thunk keeps the caller's registers, rdx included (the map doesn't read it, but its caller may).
+    CHECK(f_mapOffset == 0 && f_mapSize == INK_CAMERA_BYTES);
+    CHECK_NEAR(b[0] * 2560.0f + b[3], 1.0f, 1e-5); // widened: the hook saw the return address
+    // Called from elsewhere: not widened.
+    b = ink_block(5120.0f, 1440.0f, 1);
+    hud.mapReturn = (uintptr_t)ft_map_ret + 1;
+    ft_call_map(frame_buffer(), 0x1111, 0, INK_CAMERA_BYTES);
+    CHECK_NEAR(b[0], 2.0f / 5120.0f, 0);
+    // The thunk keeps the caller's registers, and the original gets its rdx.
     f_maps = 0;
     CHECK(check_thunk_keeps_registers((void *)bd3d_thunk_cb_map, 0x2222222222222222ull) == (uint64_t)(uintptr_t)f_mapped);
     CHECK_EQ_INT(f_maps, 1);
-    CHECK(f_mapRet != 0x2222222222222222ull && in_exe(f_mapRet, 1)); // the hook got the return address instead
+    CHECK(f_mapRdx == 0x2222222222222222ull);
 }
 
 TEST(hud_thunks_have_unwind_info)

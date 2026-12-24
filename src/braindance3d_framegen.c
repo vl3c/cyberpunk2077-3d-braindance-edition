@@ -71,19 +71,19 @@
 // and that fade is kept (stereo_fade). The weapon follows: it gets the same convergence and a part of the separation
 // (FIXED_REAL_WEAPON), scaled by Weapon Depth. Under ray tracing in side by side its eye gap stays 0 (at the screen):
 // in 2.51 the plane rebuild places the weapon's eye cameras by that gap, so up to 2.5's slide of a flat weapon (a
-// negative gap, to the [Stereo] WeaponDistance) would now move the eye cameras themselves, crossed and far apart; that
-// setting has no effect in 2.51. A stub on the per-frame stereo update notes the tangent of half the horizontal field
+// negative gap, to the [Stereo] WeaponDistance, now gone) would move the eye cameras themselves, crossed and far
+// apart. A stub on the per-frame stereo update notes the tangent of half the horizontal field
 // of view for the log (level 2, once a second, prefix "fixed:").
 //
 // Fixed 3D, the IPD and the screen size are on Mod Settings' page (r6\scripts\Braindance3D\FixedStereo.reds), which saves
-// them to its own file on Apply. That file and Braindance3D-Settings.ini are read again whenever they change, so a
-// change applies with the game running. Without Mod Settings, Fixed 3D starts off with the defaults here. The screen is
+// them to its own file on Apply. That file is read again whenever it changes, so a change applies with the game
+// running. Without Mod Settings, Fixed 3D starts off with the defaults here. The screen is
 // a size, not a distance, because that's what a player sees: stereo_distance turns it into metres. Close distances
 // aren't offered: with a convergence of about 1 m, reflections in water stopped lining up with what they reflect in one
 // eye (raster, tested in game), and the error grew with the shift between the eyes. At 7.5 m and over they line up.
 // For true scale the image should fill the same width on the screen as the view is wide at that distance, so infinity
 // has a parallax of exactly the eye gap. With a wider screen infinity needs the eyes to diverge.
-// Ctrl+F8 turns Fixed 3D on and off for a direct comparison, until either file next changes, and the picture says which
+// Ctrl+F8 turns Fixed 3D on and off for a direct comparison, until Mod Settings' file next changes, and the picture says which
 // for two seconds (menus_notice).
 //
 // Full side by side (Output = Full SBS, or Auto in a window from 3:1), for XR glasses whose 3D mode takes a window two
@@ -323,8 +323,7 @@ static const char AOB_LAYER_RESIZE_SAME[] = "F3 49 0F 2C 47 30 3B C7 75 0E F3 49
 static const char AOB_LAYER_TARGET[] =
     "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 30 8B C2 0F 57 C9 0F 57 C0 4C 89 49 38 48 8B D9";
 static const char AOB_LAYER_TARGET_SIZE[] = "F3 0F 11 49 30 F3 0F 11 4C 24 40 F3 0F 11 41 34";
-// The map's start, through its first write of edx: it doesn't read rdx (the hook's thunk passes it the return address
-// there). It returns the place to copy to, or NULL.
+// The map's start, through its first write of edx. It returns the place to copy to, or NULL.
 static const char AOB_CB_MAP[] =
     "4C 8B DC 53 56 57 48 83 EC 50 48 8B F9 41 8B D9 8B 09 41 8B F0 8D 41 FF 3D FE FF FF 7F 0F 87 ?? ?? ?? ?? 83 FB 01 "
     "0F 82 ?? ?? ?? ?? 4D 89 6B 18 8D 51 FF";
@@ -366,14 +365,14 @@ static const char AOB_CONSTS_COPY[] = "48 85 C0 0F 84 ?? ?? ?? ?? 48 8D 54 24 70
 #define OD_SIZE 0x6F4                  //   at least: the weapon getter reads +0x6F0
 #define FIXED_REAL_WEAPON 0.5f         // The real weapon's share of the fixed separation at Weapon Depth 1: closer to the
                                        // game's look, about 10 mm at Immersive's 0.3 (V in the headset, 2026-11-02)
-#define FADE_BACK_MS 2000              // after aiming, the fade follows the game's separation back for at most this long
+#define FADE_BACK_MS 2000              // after aiming, the fade follows the game's separation back for at most this long,
+#define FADE_RAMP_MS 300               //   then ramps on to 1 over this long
 #define FIXED_SEP_DEFAULT 0.065f       // The eye gap, metres
 #define FIXED_SIZE_DEFAULT 50.0f       // The display size, percent. The page's defaults are the same.
 // How far away Virtual Desktop's cinema screen feels, by V in the headset on 2026-11-02, smallest and largest size
 // (V first said 5 or 10 m, then chose 5).
 #define SCREEN_SMALLEST 30.0f
 #define SCREEN_LARGEST 5.0f
-#define FIXED_WEAPON_DEFAULT 1.0f      // [Stereo] WeaponDistance, metres
 // The getters: mov rax,[renderer global]; rdi = rax->odyssey; lock; return the float at +0x570 or +0x56C.
 static const char AOB_CAMERA_SEP[] =
     "48 89 5C 24 08 57 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B B8 80 46 00 00 48 8D 4F 38 E8 ?? ?? ?? ?? "
@@ -414,7 +413,7 @@ typedef struct {
 typedef int64_t (*LayerTickFn)(uint8_t *layer, const LayerTick *tick, void *jobs);
 typedef int64_t (*LayerResizeFn)(uint8_t *layer, int32_t width, int32_t height);
 typedef int64_t (*LayerTargetFn)(uint8_t *layer, int32_t width, int32_t height, void *target);
-typedef void *(*CbMapFn)(void *buffer, uintptr_t unused, uint32_t offset, uint32_t size);
+typedef void *(*CbMapFn)(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t size); // rdx: unused by the map
 typedef const uint8_t *(*NativeTypeFn)(const void *object);
 typedef float (*CameraFloatFn)(void *renderer);
 typedef void (*BoolSetFn)(uint8_t *var, uint8_t value, uint8_t mode);
@@ -446,6 +445,7 @@ static struct {
     uint32_t *keptFlags;          // and it was kept: Frame Generation's flags, NULL if not kept
     RestoreCount dlssgCount, fsrCount, xessCount;
     CameraFloatFn sepOrig;        // the weapon separation getter (NULL if not hooked)
+    int rtRule;                   //   the ray tracing rule applies: the settings lookups were found
     volatile LONG sepZeroed;      //   it last answered 0 for ray tracing (for the log)
     uint8_t *volatile rtVars[5];  // the ray tracing settings (RT_BOOLS, then RT Lighting), found when 3D Mode goes on
     int32_t rtLightingOff;        //   RT Lighting's index of Off
@@ -471,12 +471,12 @@ static struct {
     volatile float fadeFrom;   //   what it was when aiming began
     volatile float lastSep;    //   the game's separation at the last read outside a fade
     volatile DWORD aimEnded;   //   when aiming ended (0: still aiming)
-    wchar_t ini[MAX_PATH];     // Braindance3D-Settings.ini ("" without a folder)
-    FILETIME iniTime;          // when it was last read
+    volatile DWORD rampStart;  //   when the fade's end began ramping to 1 (0: not yet)
+    volatile float rampFrom;   //   the fade then
     wchar_t modIni[MAX_PATH];  // Mod Settings' user.ini ("" without a folder)
     FILETIME modIniTime;       // when it was last read
     volatile LONG fixed;       // fixed mode is on
-    volatile float sep, conv, weaponDistance; // the eye gap, the distance from the screen, [Stereo] WeaponDistance
+    volatile float sep, conv;  // the eye gap, the distance from the screen
     int wasActive;             // for the log
     volatile LONG keyTick;     // GetTickCount of the last look at the keys
     int keyDown;               // Ctrl+F8 was down then
@@ -801,22 +801,23 @@ static int keep_in_3d(const uint8_t *var, const char *value, int known)
             "movdqu 0x50(%rsp), %xmm3\nmovdqu 0x60(%rsp), %xmm4\nmovdqu 0x70(%rsp), %xmm5\n"                      \
             "add $0x88, %rsp\npop %r11\npop %r10\npop %r9\npop %r8\npop %rdx\npop %rcx\nret\n.seh_endproc\n")
 
-// The same, but the C function gets the caller's return address in rdx instead of rdx (for a hooked function that
-// doesn't read rdx: the hook passes it on to the original as it is). At the call, the return address is 0xB8 up: six
-// pushes and 0x88.
+// The same, but the C function also gets the caller's return address, as a fifth argument after the hooked function's
+// four (which stay in their registers, rdx included, so the hook passes the caller's own rdx on to the original). The
+// frame is 0x10 larger: the fifth argument sits at 0x20 above the shadow space, the xmm registers from 0x30, and at
+// the call the return address is 0xC8 up: six pushes and 0x98.
 #define REGISTER_KEEPING_CALLER_THUNK(thunk, impl)                                                                  \
     __asm__(".text\n.p2align 4\n.globl " #thunk "\n.def " #thunk "; .scl 2; .type 32; .endef\n"                  \
             ".seh_proc " #thunk "\n" #thunk ":\n"                                                                   \
             "push %rcx\n.seh_pushreg %rcx\npush %rdx\n.seh_pushreg %rdx\npush %r8\n.seh_pushreg %r8\n"             \
             "push %r9\n.seh_pushreg %r9\npush %r10\n.seh_pushreg %r10\npush %r11\n.seh_pushreg %r11\n"             \
-            "sub $0x88, %rsp\n.seh_stackalloc 0x88\n.seh_endprologue\n" /* rsp is 16-aligned here */             \
-            "movdqu %xmm0, 0x20(%rsp)\nmovdqu %xmm1, 0x30(%rsp)\nmovdqu %xmm2, 0x40(%rsp)\n"                      \
-            "movdqu %xmm3, 0x50(%rsp)\nmovdqu %xmm4, 0x60(%rsp)\nmovdqu %xmm5, 0x70(%rsp)\n"                      \
-            "mov 0xb8(%rsp), %rdx\n"                                                                              \
+            "sub $0x98, %rsp\n.seh_stackalloc 0x98\n.seh_endprologue\n" /* rsp is 16-aligned here */             \
+            "movdqu %xmm0, 0x30(%rsp)\nmovdqu %xmm1, 0x40(%rsp)\nmovdqu %xmm2, 0x50(%rsp)\n"                      \
+            "movdqu %xmm3, 0x60(%rsp)\nmovdqu %xmm4, 0x70(%rsp)\nmovdqu %xmm5, 0x80(%rsp)\n"                      \
+            "mov 0xc8(%rsp), %rax\nmov %rax, 0x20(%rsp)\n"                                                         \
             "call " #impl "\n"                                                                                      \
-            "movdqu 0x20(%rsp), %xmm0\nmovdqu 0x30(%rsp), %xmm1\nmovdqu 0x40(%rsp), %xmm2\n"                      \
-            "movdqu 0x50(%rsp), %xmm3\nmovdqu 0x60(%rsp), %xmm4\nmovdqu 0x70(%rsp), %xmm5\n"                      \
-            "add $0x88, %rsp\npop %r11\npop %r10\npop %r9\npop %r8\npop %rdx\npop %rcx\nret\n.seh_endproc\n")
+            "movdqu 0x30(%rsp), %xmm0\nmovdqu 0x40(%rsp), %xmm1\nmovdqu 0x50(%rsp), %xmm2\n"                      \
+            "movdqu 0x60(%rsp), %xmm3\nmovdqu 0x70(%rsp), %xmm4\nmovdqu 0x80(%rsp), %xmm5\n"                      \
+            "add $0x98, %rsp\npop %r11\npop %r10\npop %r9\npop %r8\npop %rdx\npop %rcx\nret\n.seh_endproc\n")
 
 #define HOOK __attribute__((used, noinline, noclone)) static // called by name from its thunk
 
@@ -1037,7 +1038,7 @@ HOOK void hook_o3d_changed(uint8_t *event)
         effects_off();
     // The weapon separation hook's ray tracing check: its settings, found here (on this thread) before any eye camera
     // exists.
-    if (offAsked && fg.sepOrig) find_rt_vars();
+    if (offAsked && fg.rtRule) find_rt_vars();
 }
 
 // Whether this SetFrameGeneration call is the 3D Mode handler's own "Off": (0, 1), on its thread, while it runs.
@@ -1092,32 +1093,45 @@ HOOK uint8_t hook_set_fg(int32_t index, uint8_t mode)
 // FlagCompute's stereo clears follow SBSDebug: open while it's on (each feature set from the game's own decision for the
 // view), as the game has them while it's off. Called before every FlagCompute: changes bytes only when SBSDebug changed
 // since the last change (in practice once, at start). One thread changes them; the others run FlagCompute meanwhile with
-// each jump either way, both whole jumps of the game's own.
+// each jump either way, both whole jumps of the game's own. That is safe as cross-modifying code: each change is one
+// byte, the jnz's displacement, inside one instruction that doesn't cross a cache line or a 16-byte fetch block by
+// itself being changed, so another core executes either the old or the new instruction, never a mix (and either is
+// valid); FlushInstructionCache then makes the new one current. A byte that doesn't hold the value it should have
+// before the change (another mod's patch, or a game update the checks missed) is left as it is and never touched again
+// (logged once): its feature keeps whatever that byte does.
+static const char *const CLEAR_NAMES[3] = { "DLSS-G", "FSR", "XeSS" };
+
 static void flag_compute_rule(void)
 {
     LONG open = sbs_debug();
     if (fg.clearsOpen == open || InterlockedCompareExchange(&fg.clearsBusy, 1, 0) != 0) return;
     DWORD err = GetLastError(); // the game's code around the hooks may use it
+    uint8_t want = open ? CLEAR_JNZ_GAME : CLEAR_JNZ_OPEN, write = open ? CLEAR_JNZ_OPEN : CLEAR_JNZ_GAME;
     uint8_t *lo = NULL, *hi = NULL;
     for (int i = 0; i < 3; i++)
         if (fg.clearJumps[i]) {
+            if (*fg.clearJumps[i] != want) {
+                plugin_log(1, "framegen: FlagCompute's %s stereo clear holds %02X, not %02X: left as it is (another mod?)",
+                           CLEAR_NAMES[i], (unsigned)*fg.clearJumps[i], (unsigned)want);
+                fg.clearJumps[i] = NULL;
+                continue;
+            }
             if (!lo || fg.clearJumps[i] < lo) lo = fg.clearJumps[i];
             if (!hi || fg.clearJumps[i] > hi) hi = fg.clearJumps[i];
         }
     DWORD old;
     if (lo && VirtualProtect(lo, (SIZE_T)(hi - lo + 1), PAGE_EXECUTE_READWRITE, &old)) {
         for (int i = 0; i < 3; i++)
-            if (fg.clearJumps[i]) *(volatile uint8_t *)fg.clearJumps[i] = open ? CLEAR_JNZ_OPEN : CLEAR_JNZ_GAME;
+            if (fg.clearJumps[i]) *(volatile uint8_t *)fg.clearJumps[i] = write;
         VirtualProtect(lo, (SIZE_T)(hi - lo + 1), old, &old);
         FlushInstructionCache(GetCurrentProcess(), lo, (SIZE_T)(hi - lo + 1));
-        InterlockedExchange(&fg.clearsOpen, open);
         plugin_log(1, open ? "framegen: SBSDebug is on: FlagCompute sets frame generation on stereo frames as on flat ones"
                            : "framegen: SBSDebug is off: FlagCompute keeps frame generation off on stereo frames, the "
                              "game's rule");
     } else if (lo) {
         plugin_log(1, "framegen: couldn't change FlagCompute's stereo rule (error %lu)", (unsigned long)GetLastError());
-        InterlockedExchange(&fg.clearsOpen, open); // not tried again every frame
     }
+    InterlockedExchange(&fg.clearsOpen, open); // also when it failed: not tried again every frame
     fg.clearsBusy = 0;
     SetLastError(err);
 }
@@ -1158,7 +1172,8 @@ HOOK uint64_t *hook_flag_compute(uint8_t *renderer, uint64_t *flags, void *frame
 // The weapon's eye gap as the view producer reads it each frame. While ray tracing would light the two eyes' weapon
 // differently (ray_tracing_on's settings on, or not found yet; in side by side) it answers 0, as if Weapon Depth were 0:
 // the plane rebuild then puts both eye cameras at the centre, and the weapon sits flat at screen depth. The setting
-// itself keeps its value, so once those are off the weapon gets its depth from it again.
+// itself keeps its value, so once those are off the weapon gets its depth from it again. Without the settings lookups
+// (rtRule 0) the rule is off and only Fixed 3D's share applies.
 static int stereo_active(void);
 static float stereo_weapon_sep(int flat);
 
@@ -1167,7 +1182,7 @@ HOOK float hook_weapon_sep(void *renderer)
     int found = 0;
     const char *on = NULL;
     LONG zero = 0;
-    if (sbs_debug()) {
+    if (fg.rtRule && sbs_debug()) {
         on = ray_tracing_on(&found);
         zero = !found || on; // settings not found: kept flat
     }
@@ -1503,9 +1518,11 @@ static int widen_canvas(float *block, size_t floats, float w, float h)
 // The constant buffer map: when the camera constants builder maps its buffer (the call's return address), its block,
 // on its stack and copied in right after the map, is changed first if it's an eye's ink canvas camera in a full SBS
 // window while the per-eye layers are laid out one eye wide (widen_canvas, in place: the builder doesn't read the block
-// again). Every other map goes on as it is. ret is the caller's return address (bd3d_thunk_cb_map puts it in rdx, which
-// the map doesn't read).
-HOOK void *hook_cb_map(void *buffer, uintptr_t ret, uint32_t offset, uint32_t size)
+// again). Every other map goes on as it is, with all four arguments as the caller passed them. ret is the caller's
+// return address, a fifth argument from bd3d_thunk_cb_map. If another plugin hooks the map after this one, its detour
+// is the caller this sees, so the filter never matches and the HUD's canvas isn't widened (the HUD stays squashed in
+// full SBS; nothing else changes).
+HOOK void *hook_cb_map(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t size, uintptr_t ret)
 {
     if (ret == hud.mapReturn && size == INK_CAMERA_BYTES && offset == 0 && buffer && hud.oneEye) {
         float *p = (float *)((uint8_t *)buffer - CONSTS_BLOCK_FROM_BUFFER);
@@ -1522,7 +1539,7 @@ HOOK void *hook_cb_map(void *buffer, uintptr_t ret, uint32_t offset, uint32_t si
                 plugin_log(2, "hud: %lld eye canvas cameras widened", (long long)n);
         }
     }
-    return hud.mapOrig(buffer, ret, offset, size);
+    return hud.mapOrig(buffer, rdx, offset, size);
 }
 
 // A float from an ini file, or fallback (logged) if it's missing, malformed or outside lo..hi.
@@ -1552,7 +1569,6 @@ static void stereo_read_settings(void)
     wchar_t v[64];
     int fixed = 0;
     float sep = FIXED_SEP_DEFAULT, size = FIXED_SIZE_DEFAULT;
-    float weapon = stereo_float(stereo.ini, L"Stereo", L"WeaponDistance", FIXED_WEAPON_DEFAULT, 0.09f, 1000.0f);
     // Mod Settings' file has nothing of ours until the first Apply, and the page shows these same defaults till then.
     int applied = stereo.modIni[0] && GetPrivateProfileStringW(MOD_SETTINGS_SECTION, L"Fixed", L"", v, 64, stereo.modIni);
     if (applied) {
@@ -1563,12 +1579,10 @@ static void stereo_read_settings(void)
     float conv = stereo_distance(size);
     stereo.sep = sep;
     stereo.conv = conv;
-    stereo.weaponDistance = weapon;
     stereo.fixed = fixed;
     output_reread(stereo.modIni);
-    plugin_log(1, "fixed: settings read: Fixed = %s, eye gap %.1f mm, display size %.0f: distance %.2f m%s, "
-                  "WeaponDistance = %.2f m",
-               fixed ? "on" : "off", 1000.0f * sep, size, conv, applied ? "" : " (nothing applied on the page yet)", weapon);
+    plugin_log(1, "fixed: settings read: Fixed = %s, eye gap %.1f mm, display size %.0f: distance %.2f m%s",
+               fixed ? "on" : "off", 1000.0f * sep, size, conv, applied ? "" : " (nothing applied on the page yet)");
 }
 
 // Whether the file's time isn't the one noted in *seen, which then becomes its time. A missing file has time 0.
@@ -1582,15 +1596,13 @@ static int stereo_file_changed(const wchar_t *path, FILETIME *seen)
     return 1;
 }
 
-// Reads the settings again if either file changed.
+// Reads the settings again if Mod Settings' file changed.
 static void stereo_reload(void)
 {
-    int changed = stereo_file_changed(stereo.ini, &stereo.iniTime);
-    changed |= stereo_file_changed(stereo.modIni, &stereo.modIniTime);
-    if (changed) stereo_read_settings();
+    if (stereo_file_changed(stereo.modIni, &stereo.modIniTime)) stereo_read_settings();
 }
 
-// Reads the settings again if a file changed, at most once a second, from ink's layer tick (which runs in menus too).
+// Reads the settings again if Mod Settings' file changed, at most once a second, from ink's layer tick (which runs in menus too).
 // Shares stereo.busy with stereo_tick, so the two never read at once.
 static void settings_tick(void)
 {
@@ -1605,18 +1617,14 @@ static void settings_tick(void)
 
 void stereo_settings_load(const wchar_t *installDir)
 {
-    stereo.ini[0] = 0;
-    if (_snwprintf(stereo.ini, MAX_PATH, L"%ls\\Braindance3D-Settings.ini", installDir) < 0) stereo.ini[0] = 0;
-    stereo.ini[MAX_PATH - 1] = 0;
     if (_snwprintf(stereo.modIni, MAX_PATH, L"%ls" MOD_SETTINGS_FROM_MOD_DIR, installDir) < 0)
         stereo.modIni[0] = 0;
     stereo.modIni[MAX_PATH - 1] = 0;
-    stereo_file_changed(stereo.ini, &stereo.iniTime);
     stereo_file_changed(stereo.modIni, &stereo.modIniTime);
-    stereo_read_settings(); // even with neither file there: the defaults
+    stereo_read_settings(); // even without the file: the defaults
 }
 
-// Fixed values are in use: [Stereo] Fixed on, and the getters hooked. In side by side and on a 3D monitor alike: the
+// Fixed values are in use: Fixed 3D on, and the getters hooked. In side by side and on a 3D monitor alike: the
 // getters are read by the view producer, before the eyes are drawn (and on a monitor, woven).
 static int stereo_active(void) { return stereo.fixed && stereo.convOrig; }
 
@@ -1630,8 +1638,10 @@ static const uint8_t *stereo_object(void)
 // The game's fade while aiming, 1 (none) to 0. In 2.51 the stereo update takes the separation's target to 0 while the
 // aim flag is set, and the separation follows it there and back with the game's own smoothing; there's no fade factor
 // to read. So from the moment aiming begins the fade is the game's separation over what it was just before, until it's
-// back (or FADE_BACK_MS after aiming ended: the game's target may have moved meanwhile). If the aim flag's check
-// failed, only "the game's separation is 0" counts.
+// back. If it isn't back FADE_BACK_MS after aiming ended (the game's target may have moved meanwhile), the fade ramps
+// on to 1 over FADE_RAMP_MS instead of jumping. Called every frame by the separation hook, Fixed 3D on or off, so
+// "just before" is known when Fixed 3D is turned on while aiming. If the aim flag's check failed, only "the game's
+// separation is 0" counts.
 static float stereo_fade(void)
 {
     const uint8_t *od = stereo_object();
@@ -1640,28 +1650,49 @@ static float stereo_fade(void)
     if (!stereo.fadeChecked) return sep > 0.0f ? 1.0f : 0.0f;
     int aim = *(const volatile uint8_t *)(od + OD_AIM) != 0;
     DWORD now = GetTickCount();
-    if (aim) {
-        if (!stereo.fading) {
-            stereo.fadeFrom = stereo.lastSep;
-            stereo.fading = 1;
-        }
-        stereo.aimEnded = 0;
-    } else if (stereo.fading && !stereo.aimEnded) {
-        stereo.aimEnded = now ? now : 1;
-    }
     if (!stereo.fading) {
-        stereo.lastSep = sep;
-        return 1.0f;
+        if (!aim) {
+            stereo.lastSep = sep;
+            return 1.0f;
+        }
+        stereo.fadeFrom = stereo.lastSep;
+        stereo.rampStart = 0;
+        stereo.aimEnded = 0;
+        stereo.fading = 1; // from several threads: at worst a frame's fade read twice, harmless
     }
     float from = stereo.fadeFrom;
     float x = from > 0.0f ? sep / from : aim ? 0.0f : 1.0f;
     x = !(x > 0.0f) ? 0.0f : x > 1.0f ? 1.0f : x; // not a number counts as 0
-    if (!aim && (x >= 0.99f || now - stereo.aimEnded >= FADE_BACK_MS)) {
-        stereo.fading = 0; // from several threads: at worst a frame's fade read twice, harmless
+    DWORD rampStart = stereo.rampStart;
+    float ramp = 0.0f;
+    if (rampStart) {
+        float t = (float)(now - rampStart) / (float)FADE_RAMP_MS;
+        ramp = t >= 1.0f ? 1.0f : stereo.rampFrom + (1.0f - stereo.rampFrom) * t;
+    }
+    if (aim) {
+        stereo.aimEnded = 0;
+        if (rampStart) { // aiming again while the end ramps: go on from where the ramp is
+            stereo.rampStart = 0;
+            if (ramp > x && sep > 0.0f) {
+                stereo.fadeFrom = sep / ramp;
+                x = ramp;
+            }
+        }
+        return x;
+    }
+    if (!stereo.aimEnded) stereo.aimEnded = now ? now : 1;
+    if (!rampStart && x < 0.99f && now - stereo.aimEnded >= FADE_BACK_MS) {
+        stereo.rampFrom = x;
+        stereo.rampStart = now ? now : 1;
+        return x;
+    }
+    if (x >= 0.99f || ramp >= 1.0f) {
+        stereo.fading = 0;
+        stereo.rampStart = 0;
         stereo.lastSep = sep;
         return 1.0f;
     }
-    return x;
+    return x > ramp ? x : ramp;
 }
 
 // The game's Depth setting through its curve: 1 at Immersive, 0 to 2 (1 if the object's fields can't be trusted).
@@ -1741,12 +1772,11 @@ static void stereo_tick(float gameSep)
     if (active) {
         float sep = stereo_separation(), fixedConv = stereo.conv, fixedWidth = 2.0f * fixedConv * tan2;
         plugin_log(2, "fixed: returning sep %.1f mm conv %.2f m | parallax near %.2f%% far %.2f%% infinity %.2f%% | image "
-                      "%.2f m wide at that distance | Weapon Depth %.2f, flat weapon toward %.2f m gets sep %.1f mm",
+                      "%.2f m wide at that distance | Weapon Depth %.2f: weapon sep %.1f mm",
                    1000.0f * sep, fixedConv,
                    100.0f * stereo_parallax(sep, fixedConv, tan2, nearZ), 100.0f * stereo_parallax(sep, fixedConv, tan2, farZ),
                    fixedWidth > 0.0f ? 100.0f * sep / fixedWidth : 0.0f, fixedWidth, stereo_weapon_depth(),
-                   stereo.weaponDistance,
-                   1000.0f * stereo_weapon_sep(1));
+                   1000.0f * stereo_weapon_sep(0));
     }
     stereo.busy = 0;
     SetLastError(err);
@@ -1792,7 +1822,9 @@ HOOK float hook_camera_sep(void *renderer)
     float sep = stereo.sepOrig(renderer);
     stereo_hotkey();
     stereo_tick(sep);
-    return stereo_active() ? stereo_separation() : sep;
+    if (stereo_active()) return stereo_separation();
+    stereo_fade(); // the fade follows the game's separation also while Fixed 3D is off
+    return sep;
 }
 
 HOOK float hook_camera_conv(void *renderer)
@@ -2099,20 +2131,26 @@ static int attach_gun(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
     if (!fg.sbsVar) why = "the SBSDebug var wasn't found";
     else if (!in_exe(renderer, 8)) why = "the renderer global didn't resolve into the game exe";
     else if (!check_getter(sep, WEAPON_SEP_SIZE, AOB_WEAPON_SEP, renderer)) why = "the weapon separation getter doesn't match";
-    else if (!fg.boolFind || !fg.var) why = "the ray tracing settings can't be read (the frame generation or screen effects checks failed)";
     else if (!h->Attach(pluginHandle, sep, (void *)bd3d_thunk_weapon_sep, (void **)&fg.sepOrig)) {
         fg.sepOrig = NULL;
         why = "couldn't hook the weapon separation getter";
     }
     if (why) {
         plugin_log(1, "gun: %s (game update?): the weapon keeps the game's depth, also under path tracing or RT Lighting "
-                      "or Shadows",
+                      "or Shadows and with Fixed 3D",
                    why);
         return 0;
     }
-    plugin_log(1, "gun: weapon separation hooked %p: in side by side the weapon has the game's depth unless path tracing, "
-                  "RT Lighting or Shadows is on (then its eye gap is 0: flat; while [Odyssey3D] SBSDebug is on)",
-               (void *)sep);
+    fg.rtRule = fg.boolFind && fg.var;
+    if (fg.rtRule)
+        plugin_log(1, "gun: weapon separation hooked %p: in side by side the weapon has the game's depth unless path "
+                      "tracing, RT Lighting or Shadows is on (then its eye gap is 0: flat; while [Odyssey3D] SBSDebug is on)",
+                   (void *)sep);
+    else
+        plugin_log(1, "gun: weapon separation hooked %p for Fixed 3D only: the ray tracing settings can't be read (the "
+                      "frame generation or screen effects checks failed), so the weapon keeps the game's depth under path "
+                      "tracing or RT Lighting or Shadows",
+                   (void *)sep);
     return 1;
 }
 
