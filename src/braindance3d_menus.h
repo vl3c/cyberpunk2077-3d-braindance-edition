@@ -71,6 +71,10 @@ int framegen_full_sbs(unsigned width, unsigned height);
 // running (braindance3d_framegen.c clears the frame's stereo for it). The menu squeeze then treats the frame as a menu.
 int framegen_loading_flat(void);
 
+// Whether photo mode's layer is up (ink ticked it active in the last few game frames): 0 while the layer tick isn't
+// hooked. For braindance3d_menus.c's squeeze in a full SBS window (menus_half_map).
+int framegen_photo_mode(void);
+
 // How each half of a width x height window shows a flat frame (menus): x' = x * map[0] + map[1], y' = y * map[2] +
 // map[3] in 0..1 frame coordinates, black outside. For braindance3d_menus.c's squeeze and the tests.
 void menus_half_map(unsigned width, unsigned height, float map[4]);

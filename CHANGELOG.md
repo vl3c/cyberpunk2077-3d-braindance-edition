@@ -4,6 +4,9 @@
 
 - Support for game patch 2.51.
 - The settings ini no longer has `[Stereo] WeaponDistance`: it has no effect in 2.51.
+- Photo mode in full SBS: each eye shows the whole picture with photo mode's key hints, fitted to the eye's width with
+  black bars above and below. Before, each eye showed only the middle 16:9 part, as for menus, which cut off the key
+  hints at the sides and a quarter of the photo on each side. Half SBS is unchanged.
 - README, Nexus page, settings ini and TECHNICAL.md: 3D Mode needs the game's Monitor setting at 1, the Windows main
   display. The game checks for Monitor 1 before it offers 3D Mode, also on the 3D monitor it was made for. Glasses or
   a headset display on Monitor 2 or higher must be made the Windows main display.
