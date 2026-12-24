@@ -423,7 +423,7 @@ it. They are attached unless the output is a 3D monitor's own. The cameras, menu
   (`inkGameNotificationsLayer`), each laid out over the whole window, so they came out squashed. In full SBS with 3D Mode
   on, the layer resize and layer target give them one eye's width; the layer tick hands their controllers the layer's
   own size (world markers then land on their targets, since the game camera that places them is already one eye wide)
-  and lays them out again when Output or 3D Mode changes. Each eye's UI pass draws with ink's flat canvas camera
+  and lays them out again when Output or 3D Mode changes, or a menu opens or closes. Each eye's UI pass draws with ink's flat canvas camera
   (`x' = 2x / width - 1` over the window's width); a hook widens it to `4x / width - 1`, in every copy of the canvas
   matrix in the 0x360-byte camera block, for an eye's block (byte 852 = 1 or 2; 848 in 2.5) only, so the one-eye
   layout fills the eye. The canvas is the matrix's own (`2 / m[0]` by `2 / |m[5]|`), not the builder's canvas field,
@@ -441,6 +441,16 @@ it. They are attached unless the output is a 3D monitor's own. The cameras, menu
   2000 blocks was widened, their counts, and a 0x360-byte map from any other caller once. If another mod hooks the map after this one, the caller
   seen is its detour, so the canvas just isn't widened. The approach follows the Cyberpunk VR port (MIT), which does the same for its headset
   stereo.
+  In a flat frame (a menu, the map, a loading screen, as the menu squeeze's detection sees the last frame) the
+  two layers are drawn once over the whole window, which the squeeze then shows the middle of in each eye, so there
+  they keep the window's layout, as the game has it, and are laid out one eye wide again when the world is drawn in 3D.
+  Laid out one eye wide in a menu, the game's popups (the quantity picker when crafting or buying, which the
+  notifications layer holds) sat in the window's left half, half outside what each eye sees. The relayout decides the
+  width once and calls the layer's original resize and target with it, so a menu opening between the two can't split
+  them. The canvas widening follows the layer's real layout (its size, each tick), not the last frame: when a menu
+  closes, the first 3D frames are drawn before the layers are one eye wide again, and when one opens, the render thread
+  can still be drawing a 3D frame laid out one eye wide. Only with `Squeeze = auto` (the default): otherwise nothing
+  tells flat frames apart and the layers stay one eye wide.
 
 Overlays drawn by other mods over the whole window aren't changed. Virtual Desktop can't show full SBS (it shows the
 wide picture as one screen), so it was tested from 5120x1440 screenshots, each half a normal 16:9 picture.
