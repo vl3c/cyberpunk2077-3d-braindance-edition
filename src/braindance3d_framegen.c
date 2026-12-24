@@ -1,7 +1,8 @@
 // 3D Braindance Edition: lets the game's own DLSS, FSR (3 and 4) and XeSS frame generation run in 3D Mode, and gives the
 // weapon its depth there.
 //
-// The game keeps frame generation off in 3D Mode in two places (static analysis of 2.5, research/native-fg):
+// The game keeps frame generation off in 3D Mode in two places (static analysis of 2.5, research/native-fg; the
+// addresses and patterns below are 2.51's, exe 3.0.88.65183):
 //   - the 3D Mode settings handler sets Frame Generation to Off and greys it out whenever 3D Mode is on (it also
 //     runs at start-up and on display changes, so a saved "on" doesn't survive);
 //   - FlagCompute, which builds each view's render-feature bits every frame, clears feature 88 (DLSS-G), 89
@@ -11,7 +12,7 @@
 // on the whole side-by-side frame works (tested through OptiScaler up to 6x), and so does the game's FSR 3.1 frame
 // generation (tested in game; FSR4 and XeSS untested).
 //
-// Four detours through RED4ext's hooking, the addresses resolved by hash from CDPR's address library (like
+// Three detours through RED4ext's hooking, the addresses resolved by hash from CDPR's address library (like
 // GpuApi::Present in braindance3d_menus.c):
 //   - the 3D Mode handler: marks that it is running, and clears Frame Generation's greyed flag afterwards. It
 //     also tells the menu squeeze which way 3D Mode was set (whether the handler asked for Off);
@@ -19,13 +20,13 @@
 //     offers DLSS frame generation), FSR3, FSR4 (the AI frame generation of AMD's RX 9000, untested), XESS (Intel
 //     Arc, untested), or Off while one of those can be picked, so it keeps its setting and can be chosen in 3D Mode.
 //     With a value this doesn't know (a game update's new one) selected, the game still turns it off and greys it out;
-//   - FlagCompute and IsDlssgEnabled: FlagCompute calls IsDlssgEnabled only for a view that passed its other DLSS-G
-//     checks, so its answer, noted per thread (FlagCompute runs for several views at once on worker threads), is
-//     the game's own DLSS-G decision for that view; on stereo frames feature 88 is set again from it. FSR frame
-//     generation has the same view checks, in the same place, so a view that was asked about DLSS-G is one the
-//     game also asked IsFsrFgEnabled about: for it, feature 89 is set again from that function's answer (a read of
-//     two flags, called by us rather than hooked). XeSS's check is there too, a read of the XeSS object's "frame
-//     generation on" flag: for such a view, feature 75 is set again from that flag.
+//   - FlagCompute: in 2.51 its DLSS-G, FSR and XeSS frame generation checks are inline (IsDlssgEnabled and
+//     IsFsrFgEnabled were inlined), each leaving the game's own decision for the view in a register, and each feature
+//     is then set as "decision && !stereo": test the decision; jz clear; test stereo; jnz clear; set. The hook opens
+//     those three "jnz clear" while SBSDebug is on (their rel8 07 -> 00, so they fall through to the set: the game's
+//     own decision without the stereo rule) and puts them back while it's off (flag_compute_rule). The bytes change
+//     only when SBSDebug does (once, at start), before the original runs. FlagCompute runs for several views at once
+//     on worker threads: each byte is one write, and either value is a whole jump to a place the game's code jumps.
 // Apart from telling the menu squeeze about 3D Mode, they change nothing unless SBSDebug is on (read on every call:
 // the engine ini isn't applied yet when the plugin loads), so a real 3D monitor keeps the game's rule. On a PC whose
 // registered SDK is a 3D monitor's own (not this mod's stand-in), the handler hook turns SBSDebug off before the
@@ -39,20 +40,17 @@
 // XeSS. With FSR at start the game presents through FidelityFX's frame generation swap chain, with XeSS through
 // Intel's (libxess_fg.dll).
 //
-// Another detour gives the weapon its depth in side by side. The game draws the arms and the gun from a camera of
-// their own (the first-person plane, with its own field of view and the Weapon Depth setting's eye separation). Its
-// two eye cameras are placed left and right of its centre first, then the plane override rebuilds the plane from its
-// settings, and that rebuild writes the centre's position into both eye cameras before building them: both eyes see
-// the gun from the same point, so it looks flat, at the weapon convergence distance (found by the Cyberpunk VR port,
-// dariulone/cyberpunk-vr-port, src/Stereo/EngineStereo.cpp). The detour keeps the eye cameras' positions across the
-// rebuild and builds each moved eye again at its own place; what else the rebuild changed (field of view, near and
-// far, the shift) stays. Only while SBSDebug is on, and in a group of its own: if its checks fail (check_gun), only
-// the weapon keeps the game's flat look. It also steps aside while path tracing is on, or ray tracing with RT
-// Lighting, Sun Shadows or Local Shadows (the settings seen to break it; RT Reflections wasn't): the game hands its
-// ray-traced passes each eye's own weapon camera, but their shaders still light and shadow the weapon as if
-// both eyes saw it from one place (as they do in the game), so each eye got different light and shadows on it. That
-// check reads the game's settings through the lookups the frame generation and screen effects checks find, so if
-// those failed, the weapon stays flat too.
+// The weapon. The game draws the arms and the gun from a camera of their own (the first-person plane, with its own
+// field of view and eye separation). Up to 2.5 the plane rebuild wrote the centre's position into both eye cameras, so
+// the gun looked flat, and a detour here put the eyes back. In 2.51 the rebuild places each eye camera itself, half
+// the plane's separation left and right of the centre, so the weapon has its depth without a hook. What stays is the
+// rule for ray tracing: with path tracing on, or ray tracing with RT Lighting, Sun Shadows or Local Shadows (the
+// settings seen to break it in 2.5; RT Reflections wasn't), the ray-traced passes lit and shadowed the weapon as if
+// both eyes saw it from one place, so each eye got different light and shadows on it. While SBSDebug is on and one of
+// those is on, the weapon separation getter (renderer vtable +0x448) answers 0: the eye cameras sit at the centre and
+// the weapon is flat at screen depth (attach_gun). That rule reads the game's settings through the lookups the frame
+// generation and screen effects checks find: until the settings are found the weapon is flat too, and if those checks
+// failed the getter isn't hooked and the weapon keeps the game's depth.
 //
 // The handler hook also turns screen effects off when 3D Mode is switched on. On a switch in the menu the game's
 // handler already turns Chromatic Aberration and Film Grain off itself (its own rule for 3D Mode); in side by side
@@ -63,26 +61,29 @@
 // menu event the handler treats the same way). Only then (never at start-up), only while SBSDebug is on, and only if
 // its checks passed (check_effects): otherwise only the game's two go off.
 //
-// Fixed 3D, for viewers on a virtual screen. The camera build reads the world's eye separation and convergence through
-// two renderer vtable thunks, and nothing else uses those thunks (the depth analysis calls the getters behind them
-// directly). With Fixed 3D on, hooks on them return fixed values (side by side and on a 3D monitor alike): the player's IPD scaled by the game's
-// Depth setting through its own curve, so Immersive (s = 1) is true scale, and the distance of the virtual screen. The
-// world keeps one scale instead of being re-aimed each frame. The game's comfort limits work on its own values, upstream
-// of the hooks, so they no longer apply. The game still fades the separation to 0 while aiming, and that fade is kept.
-// The weapon follows: raster, it gets the same convergence and a part of the separation (FIXED_REAL_WEAPON), scaled by
-// Weapon Depth; flat under ray tracing, its eyes are at the centre, so the separation only slides the picture, and a
-// negative one slides it to the [Stereo] WeaponDistance, again scaled by Weapon Depth. A stub on the per-frame stereo
-// update notes the tangent of half the horizontal field of view for the log (level 2, once a second, prefix "fixed:").
+// Fixed 3D, for viewers on a virtual screen. The view producer reads the world's eye separation and convergence through
+// two renderer vtable getters (+0x440, +0x450; in 2.51 each reads the renderer global itself, no thunk), and the
+// weapon's through two more (+0x448, and +0x458, which is the convergence getter again: the linker folded the two).
+// With Fixed 3D on, hooks on them return fixed values (side by side and on a 3D monitor alike): the player's IPD scaled
+// by the game's Depth setting through its own curve, so Immersive (s = 1) is true scale, and the distance of the
+// virtual screen. The world keeps one scale instead of being re-aimed each frame. The game's comfort limits work on its
+// own values, upstream of the hooks, so they no longer apply. The game still takes the separation to 0 while aiming,
+// and that fade is kept (stereo_fade). The weapon follows: it gets the same convergence and a part of the separation
+// (FIXED_REAL_WEAPON), scaled by Weapon Depth. Under ray tracing in side by side its eye gap stays 0 (at the screen):
+// in 2.51 the plane rebuild places the weapon's eye cameras by that gap, so up to 2.5's slide of a flat weapon (a
+// negative gap, to the [Stereo] WeaponDistance, now gone) would move the eye cameras themselves, crossed and far
+// apart. A stub on the per-frame stereo update notes the tangent of half the horizontal field
+// of view for the log (level 2, once a second, prefix "fixed:").
 //
 // Fixed 3D, the IPD and the screen size are on Mod Settings' page (r6\scripts\Braindance3D\FixedStereo.reds), which saves
-// them to its own file on Apply. That file and Braindance3D-Settings.ini are read again whenever they change, so a
-// change applies with the game running. Without Mod Settings, Fixed 3D starts off with the defaults here. The screen is
+// them to its own file on Apply. That file is read again whenever it changes, so a change applies with the game
+// running. Without Mod Settings, Fixed 3D starts off with the defaults here. The screen is
 // a size, not a distance, because that's what a player sees: stereo_distance turns it into metres. Close distances
 // aren't offered: with a convergence of about 1 m, reflections in water stopped lining up with what they reflect in one
 // eye (raster, tested in game), and the error grew with the shift between the eyes. At 7.5 m and over they line up.
 // For true scale the image should fill the same width on the screen as the view is wide at that distance, so infinity
 // has a parallax of exactly the eye gap. With a wider screen infinity needs the eyes to diverge.
-// Ctrl+F8 turns Fixed 3D on and off for a direct comparison, until either file next changes, and the picture says which
+// Ctrl+F8 turns Fixed 3D on and off for a direct comparison, until Mod Settings' file next changes, and the picture says which
 // for two seconds (menus_notice).
 //
 // Full side by side (Output = Full SBS, or Auto in a window from 3:1), for XR glasses whose 3D mode takes a window two
@@ -123,10 +124,12 @@
 // one of those changes. In a flat frame (a menu, the map, a loading screen: the menu squeeze's menus_flat_frame) the two
 // are drawn once over the whole window, so they keep the window's layout there, as the game has it.
 // And the canvas camera of each eye's UI pass, which maps the window's width to the eye's half (clip x = 2x / width -
-// 1), maps half of it there instead: it is changed where the camera constants builder uploads it (the generic constant
-// upload, only a 0x360-byte block that is ink's flat canvas camera, an eye's, in a full SBS window while these layers
-// are laid out one eye wide; every copy of the canvas matrix in it, as the VR port's ShiftInkCamera does). Menus and
-// loading screens are drawn flat, by the centre.
+// 1), maps half of it there instead: it is changed where the camera constants builder uploads it. In 2.51 the builder
+// maps the constant buffer (the generic map), copies its 0x360-byte block in, then unmaps it; the hook on the map
+// changes the builder's block on its stack before the copy, only when the map was called from there (its return
+// address), the block is ink's flat canvas camera, an eye's, in a full SBS window while these layers are laid out one
+// eye wide; every copy of the canvas matrix in it, as the VR port's ShiftInkCamera does. Menus and loading screens
+// are drawn flat, by the centre.
 //
 // License: MIT (see LICENSE).
 
@@ -145,11 +148,10 @@
 #define HASH_O3D_CHANGED 224667842u    // 3D Mode settings handler: void (uint8_t *event)
 #define HASH_SET_FG 2555059473u        // SetFrameGeneration: uint8_t (int32_t index, uint8_t mode)
 #define HASH_FLAG_COMPUTE 102052349u   // FlagCompute: uint64_t *(renderer, uint64_t flags[2], frame, settings), returns flags
-#define HASH_DLSSG_ENABLED 1336151854u // IsDlssgEnabled: bool (Streamline object)
 #define HASH_VAR_SBSDEBUG 3257143555u  // the [Odyssey3D] SBSDebug config var
 
-#define O3D_SIZE 0x560          // the handler's code (pdata 0x2073C00-0x207415F)
-#define FLAG_COMPUTE_SIZE 0x116A // FlagCompute and its chained body (pdata 0x227E5D0 up to 0x227F73A)
+#define O3D_SIZE 0xC64           // the handler's code (2.51: 0x5EFC80-0x5F08E4, with its chained parts)
+#define FLAG_COMPUTE_SIZE 0x16EA // FlagCompute and its chained body (2.51: 0x342A4B0 up to 0x342BB9A)
 #define VAR_NAME 0x08            // config var: const char *name
 #define VAR_GROUP 0x10           // config var: const char *group
 #define VAR_VALUE 0x30           // config var: the bool value
@@ -169,140 +171,116 @@
 #define CSTRING_HEAP 0x40000000u
 #define FEATURE_DLSSG 88
 #define FEATURE_FSR_FG 89
-#define RENDERER_FSR 0x4668      // the renderer's FSR object, what FlagCompute passes IsFsrFgEnabled
-#define FSR_ENABLED_SIZE 18      // IsFsrFgEnabled's code
 #define FEATURE_XESS_FG 75
-#define RENDERER_XESS 0x4678     // the renderer's XeSS object
-#define XESS_FG_ON 0xDD          //   its "frame generation on" flag (uint8_t), what FlagCompute reads
 #define FEATURE_STEREO 98
 #define FEATURE_STEREO_TOO 99      // set by FlagCompute whenever it sets 98
 #define FEATURE_BIT(n) (1ull << ((n) - 64)) // features 64-127 are in flags[1]
-#define HASH_PLANE_OVERRIDE 4284682890u // the plane override: (float *override, camera descriptor), rebuilds the plane
-#define HASH_PLANE_REBUILD 2830242058u  // the plane rebuild it calls: (camera descriptor, the plane's settings)
-#define PLANE_OVERRIDE_SIZE 0x101       // its code (pdata 0x422D2C-0x422E2D)
-#define PLANE_REBUILD_SIZE 0x223        // the rebuild's code (pdata 0x422AA4-0x422CC7)
+#define CLEAR_JNZ 9                // in each stereo clear: the jnz's rel8 (07 skips the set while stereo)
+#define CLEAR_JNZ_GAME 0x07        //   the game's: "decision && !stereo"
+#define CLEAR_JNZ_OPEN 0x00        //   ours, while SBSDebug is on: "decision"
 // A camera descriptor (what the camera build takes).
-#define CAMERA_POSITION 0x000   // int32 x, y, z in 1/131072 m
-#define CAMERA_POSITION_SIZE 12
-#define CAMERA_WORLD 0x280      // float x, y, z, 1: the same position, in metres
-#define CAMERA_WORLD_SIZE 16
-#define CAMERA_FLAGS 0x399      // uint8: bit 0 = a centre camera with two eye cameras (the pointers below)
+#define CAMERA_FLAGS 0x399      // uint8: bit 0 = a centre camera with two eye cameras
 #define CAMERA_HAS_EYES 0x01
-#define CAMERA_LEFT_EYE 0x3D0   // its left eye camera's descriptor
-#define CAMERA_RIGHT_EYE 0x3D8  // and its right one's
 #define BOOL_SETTING_VALUE 0x58 // a bool settings var's value (what the game's getters read)
-#define HASH_WEAPON_SEP 537726408u // the weapon separation getter: float (stereo settings), Weapon Depth in metres
-#define WEAPON_SEP_SIZE 0x31       // its code (pdata 0x22849D0-0x2284A01)
-#define SET_FG_SIZE 0xBE         // SetFrameGeneration's code (pdata 0x2075E60-0x2075F1E)
+#define HASH_WEAPON_SEP 396103095u // the weapon separation getter: float (renderer), renderer vtable +0x448
+#define WEAPON_SEP_SIZE 0x73       // its code (2.51: 0x33DC380-0x33DC3F3)
+#define SET_FG_SIZE 0xD8         // SetFrameGeneration's code (2.51: 0x5F5100-0x5F51D8)
 #define EVENT_NO_MENU 0          // the handler's event: uint8 [0] must be 0 and
 #define EVENT_MENU 1             //   [1] 1 (a switch in the menu) for the game's own effects off
 #define SET_FROM_MENU 1          // the mode the handler passes the setters (as for SetFrameGeneration(0, 1))
 
-// Byte patterns, each found exactly once in the 2.5 exe ("??" = any byte).
-// Start of the 3D Mode handler.
+// Byte patterns, each found exactly once in the 2.51 exe ("??" = any byte).
+// Start of the 3D Mode handler (the event kept at [rsp+8], later [rbp+67h]).
 static const char AOB_O3D[] =
-    "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E1 48 81 EC B8 00 00 00 4C 8B E9 E8";
-// In it, the 3D-on branch: xor ecx,ecx then call SetFrameGeneration(0, 1) (the last E8).
-static const char AOB_O3D_FG_OFF[] =
-    "41 B4 01 E8 ?? ?? ?? ?? 0F B6 D8 E8 ?? ?? ?? ?? 41 0F B6 D4 44 0F B6 F0 33 C9 E8";
-// In it, the grey: mov eax,[r15+44h]; bts eax,0Bh.
-static const char AOB_O3D_GREY[] = "41 8B 47 44 0F BA E8 0B E9";
-// In it, the two settings it turns off on a menu switch to 3D: var = boolVar(*group, *name) (the E8s), twice, the
-// first kept at [rbp+77h] (the second is kept at [rbp+7Fh] right after the pattern).
+    "48 89 4C 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E1 48 81 EC F8 00 00 00 E8";
+// In it, the 3D-on branch: mov dl,1; xor ecx,ecx then call SetFrameGeneration(0, 1) (the last E8).
+static const char AOB_O3D_FG_OFF[] = "E8 ?? ?? ?? ?? 0F B6 D8 E8 ?? ?? ?? ?? B2 01 33 C9 0F B6 F8 E8";
+// In it, the grey: Frame Generation's var at [rbp-31h]; its flags | 0x800 (bts 0Bh) when sil, the 3D-on branch.
+static const char AOB_O3D_GREY[] = "48 8B 55 CF 8B 4A 44 8B C1 0F BA F1 0B 0F BA E8 0B 40 84 F6 0F 45 C8 89 4A 44";
+// In it, the two settings it turns off on a menu switch to 3D, each found as find(group(root(), *group), *name) (2.51
+// has the lookup inline), the first kept in r15, the second at [rbp-69h].
 static const char AOB_O3D_EFFECT_VARS[] =
-    "48 8B 15 ?? ?? ?? ?? 48 8B F8 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? "
-    "48 89 45 77 E8";
-#define EFFECT_VARS_NAME1 0     // mov rdx,[CName of the first setting]
-#define EFFECT_VARS_GROUP1 10   // mov rcx,[CName of its group]
-#define EFFECT_VARS_CALL1 17    // call boolVar
-#define EFFECT_VARS_NAME2 22
-#define EFFECT_VARS_GROUP2 29
-// And where it turns them off: if event[1] && !event[0]: boolSet([rbp+77h], 0, 1); boolSet([rbp+7Fh], 0, 1).
+    "48 8B 3D ?? ?? ?? ?? 4C 8B F0 48 8B 1D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B D3 48 8B C8 E8 ?? ?? ?? ?? 48 8B D7 "
+    "48 8B C8 E8 ?? ?? ?? ?? 48 8B 3D ?? ?? ?? ?? 4C 8B F8 48 8B 1D ?? ?? ?? ?? 48 89 45 C7 E8 ?? ?? ?? ?? 48 8B D3 "
+    "48 8B C8 E8 ?? ?? ?? ?? 48 8B D7 48 8B C8 E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 8B CE 48 89 45 97";
+#define EFFECT_VARS_NAME1 0     // mov rdi,[CName of the first setting]
+#define EFFECT_VARS_GROUP1 10   // mov rbx,[CName of its group]
+#define EFFECT_VARS_ROOT1 17    // call root()
+#define EFFECT_VARS_GROUP_CALL1 28 // call group(root, group)
+#define EFFECT_VARS_FIND1 39    // call find(group, name): the bool setting's lookup
+#define EFFECT_VARS_NAME2 44
+#define EFFECT_VARS_GROUP2 54
+#define EFFECT_VARS_ROOT2 65
+#define EFFECT_VARS_GROUP_CALL2 76
+#define EFFECT_VARS_FIND2 87
+// And where it turns them off: if event[1] && !event[0]: boolSet(r15, 0, 1); boolSet([rbp-69h], 0, 1).
 static const char AOB_O3D_EFFECTS_OFF[] =
-    "41 80 7D 01 00 74 25 41 80 7D 00 00 75 1E 48 8B 4D 77 45 0F B6 C4 33 D2 E8 ?? ?? ?? ?? "
-    "48 8B 4D 7F 45 0F B6 C4 33 D2 E8";
-#define EFFECTS_OFF_SET1 24     // the first call to boolSet (the second is the pattern's last E8)
+    "48 8B 45 67 80 78 01 00 0F 84 ?? ?? ?? ?? 80 38 00 0F 85 ?? ?? ?? ?? 41 B0 01 33 D2 49 8B CF E8 ?? ?? ?? ?? "
+    "48 8B 4D 97 41 B0 01 33 D2 E8";
+#define EFFECTS_OFF_SET1 31     // the first call to boolSet (the second is the pattern's last E8)
 // Start of SetFrameGeneration: it finds its settings var as var(group(root(), "/graphics/presets"),
 // "FrameGeneration"), the three calls at SET_FG_ROOT, SET_FG_GROUP and SET_FG_VAR.
 static const char AOB_SET_FG[] =
-    "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 0F B6 F2 8B D9 E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 8B C8 "
-    "E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 48 8B F8 85 DB 79 04";
-#define SET_FG_ROOT 20         // call root()
-#define SET_FG_PRESETS 25      // mov rdx,[CName "/graphics/presets"]
-#define SET_FG_GROUP 35        // call group(root, name)
-#define SET_FG_NAME 40         // mov rdx,[CName "FrameGeneration"]
-#define SET_FG_VAR 50          // call var(group, name)
-// In SetFrameGeneration, the end: index = clamp(index, the values at var+90h); listSet(var, index, mode) (the last E8).
-static const char AOB_SET_FG_SET[] = "4C 8D 87 90 00 00 00 8B D3 E8 ?? ?? ?? ?? 8B D0 44 0F B6 C6 48 8B CF E8";
+    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 0F B6 EA 8B D9 E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? "
+    "48 8B C8 E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 33 FF 48 8B F0 85 DB 79 04";
+#define SET_FG_ROOT 25         // call root()
+#define SET_FG_PRESETS 30      // mov rdx,[CName "/graphics/presets"]
+#define SET_FG_GROUP 40        // call group(root, name)
+#define SET_FG_NAME 45         // mov rdx,[CName "FrameGeneration"]
+#define SET_FG_VAR 55          // call var(group, name)
+// In SetFrameGeneration, the end (the clamp to the var's values is inline in 2.51): listSet(var, index, mode).
+static const char AOB_SET_FG_SET[] = "44 0F B6 C5 8B D7 48 8B CE E8";
 // Start of FlagCompute.
 static const char AOB_FLAG_COMPUTE[] =
-    "4C 89 4C 24 20 4C 89 44 24 18 48 89 4C 24 08 53 41 54 41 55 41 57 48 83 EC 68 0F 57 C0 4D 8B D1 0F 11 02";
-// In it, the DLSS-G check: rcx = renderer->sl; call IsDlssgEnabled; sl->eligible = 1. It's the only call to
-// IsDlssgEnabled in FlagCompute (checked at load).
-static const char AOB_FLAG_DLSSG[] = "49 8B 89 58 46 00 00 E8 ?? ?? ?? ?? 0F B6 E8 C6 81 F2 01 00 00 01";
-#define FLAG_DLSSG_CALL 7
-// In it, the stereo clear: feature 88 = dlssg && !stereo.
-static const char AOB_FLAG_CLEAR[] = "40 84 ED 74 08 45 84 E4 75 03 41 B0 01 BA 58 00 00 00 E8";
-// In it, after the DLSS-G check and behind the same view checks, the FSR frame generation check:
-// rdx = renderer (FlagCompute's first argument, saved at [rsp+90h]); r11b = IsFsrFgEnabled(rdx->fsr).
-static const char AOB_FLAG_FSR[] = "48 8B 94 24 90 00 00 00 48 8B 8A 68 46 00 00 E8 ?? ?? ?? ?? 44 0F B6 D8";
-#define FLAG_FSR_CALL 15
-// IsFsrFgEnabled: bool (FSR object): fsr[0x59] && !fsr[0x5A]. Only reads, so it's safe to call on any thread.
-static const char AOB_FSR_ENABLED[] = "80 79 59 00 74 09 80 79 5A 00 75 03 B0 01 C3 32 C0 C3";
-// In it, after the FSR check and behind the same view checks, the XeSS frame generation check:
-// r10b = rdx->xess->fgOn (the offsets are the ones RENDERER_XESS and XESS_FG_ON name).
-static const char AOB_FLAG_XESS[] = "48 8B 82 78 46 00 00 44 0F B6 90 DD 00 00 00";
-// In FlagCompute, after the clear of 88, the one of feature 89: fsr && !stereo.
-static const char AOB_FLAG_CLEAR_FSR[] = "45 84 DB 74 0A 45 84 E4 75 05 41 B0 01 EB 03 45 33 C0 BA 59 00 00 00 E8";
-// And the one of feature 75: xess && !stereo.
-static const char AOB_FLAG_CLEAR_XESS[] = "45 84 D2 74 0A 45 84 E4 75 05 41 B0 01 EB 03 45 33 C0 BA 4B 00 00 00 E8";
+    "4C 89 4C 24 20 48 89 4C 24 08 56 57 41 54 41 57 48 83 EC 78 0F 57 C0 49 8B F0 0F 11 02";
+// In it, the DLSS-G check (IsDlssgEnabled, inline): r9b = the view passed the DLSS-G checks and the Streamline object's
+// four flags are set; then sl->eligible = 1.
+static const char AOB_FLAG_DLSSG[] =
+    "49 8B 84 24 58 46 00 00 44 38 88 43 04 00 00 74 1E 44 38 88 40 04 00 00 74 15 44 38 88 3B 04 00 00 74 0C "
+    "44 38 88 0C 04 00 00 74 03 41 B1 01 C6 80 F2 01 00 00 01";
+// In it, the stereo clear of feature 88: r9b && !stereo (bpl) ? bts : btr. Its jnz is the one flag_compute_rule opens.
+static const char AOB_FLAG_CLEAR[] =
+    "45 84 C9 74 0C 40 84 ED 75 07 48 0F BA EA 18 EB 05 48 0F BA F2 18 48 89 57 08";
+// In it, after the DLSS-G check and behind the same view checks, the FSR frame generation check (IsFsrFgEnabled,
+// inline): cl = fsr[0x59] && !fsr[0x5A], the FSR object at renderer+0x4668.
+static const char AOB_FLAG_FSR[] = "49 8B 84 24 68 46 00 00 38 58 59 74 09 38 58 5A 75 04 B1 01";
+// After it, the XeSS one: r8b = renderer->xess (+0x4678)->fgOn (+0xDD).
+static const char AOB_FLAG_XESS[] = "49 8B 84 24 78 46 00 00 44 0F B6 80 DD 00 00 00";
+// In it, right after the clear of 88, the one of feature 89: cl && !stereo.
+static const char AOB_FLAG_CLEAR_FSR[] = "84 C9 74 0C 40 84 ED 75 07 48 0F BA EA 19 EB 05 48 0F BA F2 19 48 89 57 08";
+#define CLEAR_FSR_JNZ 8         // its jnz's rel8 (it has no REX prefix on the first test)
+// And the one of feature 75: r8b && !stereo.
+static const char AOB_FLAG_CLEAR_XESS[] = "45 84 C0 74 0C 40 84 ED 75 07 48 0F BA EA 0B EB 05 48 0F BA F2 0B 48 89 57 08";
 
-// Start of the plane override, through mov rbx,rdx; mov rdi,rcx (the descriptor in rbx) and its first call.
-static const char AOB_PLANE_OVERRIDE[] =
-    "48 89 5C 24 08 48 89 7C 24 10 55 48 8D 6C 24 A9 48 81 EC D0 00 00 00 48 8B DA 48 8B F9 E8";
-// In it, the rebuild: rebuild(descriptor, &settings) (the E8).
-static const char AOB_OVERRIDE_REBUILD[] = "48 8D 55 B7 48 8B CB E8";
-// Start of the plane rebuild, through lea rsi,[rdx+88h].
-static const char AOB_PLANE_REBUILD[] = "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 30 8B 42 38 48 8D B2 88 00 00 00";
-// In it, the eye cameras: the left one ([rbx+3D0h]) rebuilt by a call to itself (the E8), then the right one
-// ([rbx+3D8h]) given the settings, the centre's position among them (its int x, y, z into [rbx], [rbx+8]).
-static const char AOB_REBUILD_EYES[] =
-    "48 8B 8B D0 03 00 00 48 8B D7 E8 ?? ?? ?? ?? 48 8B 9B D8 03 00 00 8B 47 38 F3 0F 10 0D ?? ?? ?? ?? 89 43 20 "
-    "8B 47 3C 89 43 28 F2 0F 10 47 10 F2 0F 11 03 8B 47 18 89 43 08";
-#define REBUILD_EYES_CALL 10
-// In it, the position in metres into [rbx+280h], then the camera build of the descriptor in rbx (the last E8).
-static const char AOB_REBUILD_BUILD[] =
-    "0F 16 E3 0F 11 A3 80 02 00 00 0F 10 47 20 48 8B D6 0F 11 83 90 02 00 00 48 8D 8B 88 03 00 00 E8 ?? ?? ?? ?? "
-    "8B 47 40 48 8B CB 89 43 40 8B 47 44 89 43 44 E8";
-// In it, the loop to the eye cameras: test byte [rbx+399h],1; jnz.
-static const char AOB_REBUILD_LOOP[] = "F6 83 99 03 00 00 01 0F 85";
-// The weapon separation getter: under the settings lock, return the float at +0x57C (Weapon Depth, already in metres).
-// The view producer reads it once a frame for the first-person plane: its eye cameras sit half of it left and right
-// of the centre, and their off-axis shift uses it too.
+// The weapon separation getter: under the Odyssey object's lock, min(od+6F0h * Weapon Depth (+70h) * s (+6Ch) /
+// od+4Ch, the world's separation +570h): metres. The view producer reads it once a frame for the first-person plane:
+// the plane rebuild places its eye cameras half of it left and right of the centre.
 static const char AOB_WEAPON_SEP[] =
-    "48 89 5C 24 08 57 48 83 EC 20 48 8B F9 48 83 C1 38 E8 ?? ?? ?? ?? F3 0F 10 87 7C 05 00 00 48 8D 4F 38 "
-    "48 8B 5C 24 30 48 83 C4 20 5F E9";
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B B8 80 46 00 00 48 8D 4F 38 E8 ?? ?? ?? ?? "
+    "F3 0F 10 87 F0 06 00 00 33 C9 F3 0F 59 47 70 F3 0F 59 47 6C F3 0F 5E 47 4C F3 0F 5D 87 70 05 00 00";
+#define GETTER_RENDERER 10        // in the getters: mov rax,[renderer global]
 
 // Full SBS. The camera build: (camera descriptor), builds its matrices from its field of view (+0x20) and aspect.
 #define HASH_CAMERA_BUILD 1097666260u
-#define CAMERA_BUILD_SIZE 0x62D      // its code (pdata 0x296EA0-0x2974CD)
+#define CAMERA_BUILD_SIZE 0xA57      // its code (2.51: 0x5E3A90-0x5E44E7)
 #define CAMERA_FOV 0x20              // float: the vertical field of view, degrees (logged)
 #define CAMERA_ASPECT 0x28           // float: width / height, the window's (3.5556 at 3840x1080)
 #define CAMERA_EYE_KIND 0x398        // uint8: 1 left eye, 2 right eye
 #define CAMERA_IS_EYE 0x02           // CAMERA_FLAGS bit 1: an eye camera, built off-axis for its eye
 #define FULL_SBS_MAX_ASPECT 8.0f     // a window wider than this isn't two eyes (or the descriptor isn't what we think)
 #define CAMERA_VIEW_SIZE 0x378       // int32 width, height: the view's size in pixels (the jitter's); 0 or 1 if not set
-// The camera build's start, and its eye branch: test byte [rsi+399h],2; jz; cmp byte [rsi+398h],1.
+// The camera build's start (the descriptor in rdi), and its eye branch: test byte [rdi+399h],2; jz; cmp byte
+// [rdi+398h],1.
 static const char AOB_CAMERA_BUILD[] =
-    "48 8B C4 48 89 58 08 48 89 70 10 48 89 78 18 4C 89 60 20 55 41 55 41 56 48 8D A8 58 FF FF FF 48 81 EC 90 01 00 00 "
-    "0F 29 70 D8 48 8B F1";
-static const char AOB_CAMERA_EYE[] = "F6 86 99 03 00 00 02 0F 84 ?? ?? ?? ?? 80 BE 98 03 00 00 01";
-// In it, the eye's off-axis projection gets the aspect: movss xmm2,[rsi+28h] (then the call).
-static const char AOB_CAMERA_EYE_ASPECT[] = "F3 0F 10 56 28 48 89 44 24 30 F3 0F 11 44 24 28 E8";
+    "4C 8B DC 49 89 5B 10 57 48 81 EC F0 00 00 00 41 0F 29 73 E8 4C 8D 49 40 41 0F 29 7B D8 4C 8D 41 44 45 0F 29 43 C8 "
+    "49 8D 43 08 45 0F 29 4B B8 48 8B F9";
+static const char AOB_CAMERA_EYE[] = "F6 87 99 03 00 00 02 0F 84 ?? ?? ?? ?? 80 BF 98 03 00 00 01";
+// In it, the eye's off-axis projection gets the aspect: movss xmm2,[rdi+28h] (then the call).
+static const char AOB_CAMERA_EYE_ASPECT[] = "0F 29 54 24 50 F3 0F 10 57 28 E8";
 
 // Loading screens: ink's layer tick, (layer, tick, jobs), shared by every layer class (slot 33 of their vtables).
 #define HASH_LAYER_TICK 616175466u
-#define LAYER_TICK_SIZE 0xC7         // pdata 0x60787C-0x607943
+#define LAYER_TICK_SIZE 0x1F3        // 2.51: 0xC8CD60-0xC8CF53
 #define LAYER_ACTIVE 0xB0            // uint8: inkLayer's active flag
 #define CLASS_PARENT 0x10            // RTTI class (what an object's first virtual, GetNativeType, returns): its parent
 #define CLASS_NAME 0x18              //   and its name, a CName (FNV-1a 64 of the text)
@@ -310,113 +288,120 @@ static const char AOB_CAMERA_EYE_ASPECT[] = "F3 0F 10 56 28 48 89 44 24 30 F3 0F
 #define LOADING_CLASSES 64           // layer vtables remembered (the game has a dozen layer classes)
 #define LOADING_TICK_FRAMES 30       // game frames a loading layer counts as up after its last tick (a load skips some)
 #define WIDE_WINDOW_ASPECT 1.8f      // wider than 16:9 (1.7778), with room for an odd pixel
-// The layer tick's start: it copies the tick's time (+0), size (+0x10, +0x14), view (+8) and flag (+0x18).
+// The layer tick's start: it reads the tick's time (+0), view (+8), flag (+0x18) and size (+0x10, +0x14).
 static const char AOB_LAYER_TICK[] =
-    "40 53 48 83 EC 60 48 8B 02 49 8B D8 F3 0F 10 42 10 F3 0F 10 4A 14 48 89 44 24 38 48 8B 42 08 48 89 44 24 40 "
-    "8A 42 18";
+    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 54 41 56 41 57 48 81 EC 80 00 00 00 65 48 8B 04 25 "
+    "58 00 00 00 48 8B E9 4C 8B 32 33 DB 4C 8B 7A 08 49 8B F0 44 0F B6 62 18 0F 29 74 24 70 F3 0F 10 72 10 0F 29 7C 24 "
+    "60 F3 0F 10 7A 14";
 
 // The HUD in a full SBS window: ink's layer resize and layer target (layer, width, height[, target]), shared by the
-// layer classes, and the generic constant upload (slot, size, data) the camera constants builder sends its block to.
+// layer classes, and the generic constant buffer map (buffer, -, offset, size) that the camera constants builder
+// copies its block into.
 #define HASH_LAYER_RESIZE 376311189u
 #define HASH_LAYER_TARGET 915085273u
-#define HASH_CB_UPLOAD 1939541892u
-#define HASH_CAMERA_CONSTS 2806991262u        // the camera constants builder (camera shader constants, uploads 0x360)
-#define LAYER_RESIZE_SIZE 0x1FF      // pdata 0x132654C-0x132674B
-#define LAYER_TARGET_SIZE 0xA0       // pdata 0x399094-0x399134
-#define CB_UPLOAD_SIZE 0x4B          // pdata 0x334328-0x334373
-#define CAMERA_CONSTS_SIZE 0xC44     // pdata 0x228C9A0-0x228D5E4
+#define HASH_CB_MAP 2223706027u
+#define HASH_CAMERA_CONSTS 2806991262u        // the camera constants builder (camera shader constants, 0x360 bytes)
+#define LAYER_RESIZE_SIZE 0x344      // 2.51: 0xC8C8F0-0xC8CC34, with its chained parts
+#define LAYER_TARGET_SIZE 0xEF       // 2.51: 0xCE1B20-0xCE1C0F
+#define CB_MAP_SIZE 0x179            // 2.51: 0x38E9320-0x38E9499, with its chained parts
+#define CAMERA_CONSTS_SIZE 0x1022    // 2.51: 0x3487D30-0x3488D52
 #define LAYER_SLOT_RESIZE 30         // vtable slots (+0xF0, +0x120)
 #define LAYER_SLOT_TARGET 36
 #define LAYER_SIZE 0x30              // float width, height: the layer's own size (what resize and target set)
 #define LAYER_TARGET 0x38            // the layer's own target, NULL if it has none (what the layer target sets)
-#define INK_CAMERA_BYTES 0x360       // the camera block (CameraShaderConsts, 852 bytes, rounded up)
+#define INK_CAMERA_BYTES 0x360       // the camera block (CameraShaderConsts, 856 bytes, rounded up)
 #define INK_CAMERA_CANVAS 188        // floats: the canvas width, height
-#define INK_CAMERA_EYE 848           // int32: the eye the pass draws, 0 a flat frame, 1 left, 2 right
+#define INK_CAMERA_EYE 852           // int32: the eye the pass draws, 0 a flat frame, 1 left, 2 right (2.5: 848; 2.51 put
+                                     // the camera's eye separation, +0x3C0, at 848)
+// Where the builder's block is, from the buffer handle it passes the map: its frame has rbp = rsp + 100h (the
+// prologue), the handle at rbp+818h and the block at rsp+70h.
+#define CONSTS_BLOCK_FROM_BUFFER 0x8A8
 #define HUD_RELAYOUT_MS 1000         // a layer laid out again at most this often
-// The layer resize's start (layer in rbx, width in r15d, height in esi), and its "same size" test of +0x30 / +0x34.
+// The layer resize's start (layer in r15, width in edi, height in ebx), and its "same size" test of +0x30 / +0x34.
 static const char AOB_LAYER_RESIZE[] =
-    "48 8B C4 55 53 56 57 41 54 41 56 41 57 48 8D 68 A1 48 81 EC 90 00 00 00 0F 29 70 B8 33 FF 0F 29 78 A8 48 8B D9";
-static const char AOB_LAYER_RESIZE_SAME[] = "F3 48 0F 2C 43 30 41 3B C7 75 0E F3 48 0F 2C 43 34 3B C6";
+    "48 8B C4 55 53 57 41 55 41 56 41 57 48 8D 68 A1 48 81 EC B8 00 00 00 0F 29 70 B8 45 33 F6 0F 29 78 A8 4C 8B F9";
+static const char AOB_LAYER_RESIZE_SAME[] = "F3 49 0F 2C 47 30 3B C7 75 0E F3 49 0F 2C 47 34 3B C3";
 // The layer target's start: it stores the target at +0x38, then the width and height as floats at +0x30 / +0x34.
 static const char AOB_LAYER_TARGET[] =
-    "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 8B C2 0F 57 C9 0F 57 C0 4C 89 49 38 48 8B F9";
-static const char AOB_LAYER_TARGET_SIZE[] = "F3 0F 11 49 30 F3 0F 11 4C 24 30 F3 0F 11 41 34";
-// The constant upload's start: (slot, size, data) kept in ecx / ebx / rdi.
-static const char AOB_CB_UPLOAD[] = "48 89 5C 24 10 89 4C 24 08 57 48 83 EC 20 49 8B F8 8B DA 45 33 C0 48 8D 4C 24 30";
-// In the camera constants builder: the canvas size stored at block float 188 (movaps [rbp+340h], xmm2, the block at
-// rbp+50h), and the upload: the camera's eye kind into block byte 848, 0x360 bytes, then the call (the last E8).
-static const char AOB_CONSTS_CANVAS[] = "0F 29 95 40 03 00 00";
+    "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 30 8B C2 0F 57 C9 0F 57 C0 4C 89 49 38 48 8B D9";
+static const char AOB_LAYER_TARGET_SIZE[] = "F3 0F 11 49 30 F3 0F 11 4C 24 40 F3 0F 11 41 34";
+// The map's start, through its first write of edx. It returns the place to copy to, or NULL.
+static const char AOB_CB_MAP[] =
+    "4C 8B DC 53 56 57 48 83 EC 50 48 8B F9 41 8B D9 8B 09 41 8B F0 8D 41 FF 3D FE FF FF 7F 0F 87 ?? ?? ?? ?? 83 FB 01 "
+    "0F 82 ?? ?? ?? ?? 4D 89 6B 18 8D 51 FF";
+// The camera constants builder's start: rbp = rsp + 100h (lea rbp,[rax-7E8h] after three pushes; sub rsp,8D0h).
+static const char AOB_CAMERA_CONSTS[] =
+    "48 8B C4 48 89 58 08 48 89 70 10 48 89 78 18 4C 89 68 20 55 41 56 41 57 48 8D A8 18 F8 FF FF 48 81 EC D0 08 00 00";
+// In it: the canvas size stored at block float 188 (movaps [rbp+260h], xmm2: the block is at rbp-90h), and the
+// upload: the camera's eye separation and eye kind into the block (+848, +852), then map(&[rbp+818h], 0, 0x360)
+// (the last E8), and the copy from the block (rsp+70h), six 0x80-byte steps and the rest, after it.
+static const char AOB_CONSTS_CANVAS[] = "0F 29 95 60 02 00 00";
 static const char AOB_CONSTS_UPLOAD[] =
-    "0F B6 83 98 03 00 00 4C 8D 45 50 8B 8D 08 09 00 00 BA 60 03 00 00 89 85 A0 03 00 00 E8";
+    "0F B6 87 98 03 00 00 48 8D 8D 18 08 00 00 F3 0F 10 87 C0 03 00 00 41 B9 60 03 00 00 8B 9D 28 08 00 00 45 33 C0 "
+    "F3 0F 11 85 C0 02 00 00 89 85 C4 02 00 00 89 9D 18 08 00 00 E8";
+static const char AOB_CONSTS_COPY[] = "48 85 C0 0F 84 ?? ?? ?? ?? 48 8D 54 24 70 B9 06 00 00 00";
 
-// Fixed 3D. The camera build reads these two through renderer vtable +0x440 and +0x450
-// (metres; the eye cameras sit half the separation left and right of the centre, and the convergence is the distance
-// with no parallax between the eyes). Each is a thunk: renderer global -> Odyssey object -> getter.
+// Fixed 3D. The view producer reads these two through renderer vtable +0x440 and +0x450 (metres; the eye cameras sit
+// half the separation left and right of the centre, and the convergence is the distance with no parallax between the
+// eyes). Each is a getter that reads the renderer global, then the Odyssey object's field under its lock.
 #define HASH_CAMERA_SEP 3240627021u    // eye separation: float (renderer)
-#define HASH_CAMERA_CONV 3494908426u   // convergence: float (renderer)
-#define HASH_SEP_GETTER 3375172446u    // what the first thunk jumps to
-#define HASH_CONV_GETTER 1202392816u   // and the second
+#define HASH_CAMERA_CONV 3494908426u   // convergence: float (renderer); also renderer vtable +0x458, the weapon's
 #define HASH_RENDERER 1931610229u      // the global renderer pointer
-#define HASH_STEREO_UPDATE 2570332869u // the per-frame stereo update (its stack holds the tangent, see the stub)
-#define HASH_STEREO_BODY 2112236195u   // what it calls: the fade is at the end
-#define HASH_VAR_WEAPON_CONV 1141905368u // the [Odyssey3D] WeaponConvergenceDistance config var (float at VAR_VALUE)
-#define CAMERA_THUNK_SIZE 19
-#define CAMERA_THUNK_JMP 14            // the thunk's jmp to the getter
-#define STEREO_GETTER_SIZE 0x31
-#define STEREO_UPDATE_SIZE 0x97        // pdata 0x22866F0-0x2286787
-#define STEREO_BODY_SIZE 0xC86         // pdata 0x2285780-0x2286406
+#define HASH_STEREO_UPDATE 605631106u  // the per-frame stereo update (2.51: one function with what was its body)
+#define HASH_STEREO_SETTINGS 2362578306u // the Odyssey object's settings setter (Depth, Weapon Depth)
+#define CAMERA_GETTER_SIZE 0x5C        // 2.51: 0x33DC320-0x33DC37C and 0x33DC400-0x33DC45C
+#define STEREO_UPDATE_SIZE 0xFAD       // 2.51: 0x345BEE0-0x345CE8D
+#define STEREO_SETTINGS_SIZE 0xE2      // 2.51: 0x345D8E0-0x345D9C2
 #define RENDERER_ODYSSEY 0x4680        // the renderer's Odyssey object. In it, under its lock (read without: a log):
 #define OD_DEPTH 0x6C                  //   float s, the Depth slider through its curve (0..2, 1 at Depth 0.7)
-#define OD_NEAR 0x74                   //   float: 5th percentile of the depth histogram, metres
-#define OD_FAR 0x78                    //   float: 95th percentile
-#define OD_VALID 0x84                  //   uint8: the histogram is valid
-#define OD_FAR_PIXELS 0x528            //   uint32: pixels counted for the far limit (it applies from 100)
+#define OD_WEAPON_DEPTH 0x70           //   float: the Weapon Depth slider, 0..1
+#define OD_NEAR 0x78                   //   float: 5th percentile of the depth histogram, metres
+#define OD_FAR 0x7C                    //   float: 95th percentile
+#define OD_VALID 0x88                  //   uint8: the histogram is valid
+#define OD_FAR_PIXELS 0x528            //   uint32: pixels counted for the far limit
 #define OD_CONV 0x56C                  //   float: the convergence the getter returns
-#define OD_SEP 0x570                   //   float: the separation the getter returns, faded while aiming
-#define OD_WEAPON_SEP 0x57C            //   float: the weapon's, faded the same way (the 0.4.0 hook's getter reads it)
-#define OD_WEAPON_BASE 0x580           //   float: the weapon's before the fade: Weapon Depth * WEAPON_DEPTH_METRES
-#define WEAPON_DEPTH_METRES 0.017f
+#define OD_SEP 0x570                   //   float: the separation the getter returns, taken to 0 while aiming
+#define OD_CONV_TARGET 0x57C           //   float: what the convergence moves to
+#define OD_SEP_TARGET 0x580            //   float: what the separation moves to (before the motion comfort)
+#define OD_AIM 0x5A8                   //   uint8: 1 while aiming, when the game takes the separation to 0
+#define OD_SIZE 0x6F4                  //   at least: the weapon getter reads +0x6F0
 #define FIXED_REAL_WEAPON 0.5f         // The real weapon's share of the fixed separation at Weapon Depth 1: closer to the
                                        // game's look, about 10 mm at Immersive's 0.3 (V in the headset, 2026-11-02)
-#define OD_SEP_TARGET 0x588            //   float: what the separation moves to (S+0x548)
-#define OD_CONV_TARGET 0x58C           //   float: what the convergence moves to
-#define OD_AIM 0x5B0                   //   uint8: 1 while aiming, when the game fades both separations to 0
-#define OD_SIZE 0x640
+#define FADE_BACK_MS 2000              // after aiming, the fade follows the game's separation back for at most this long,
+#define FADE_RAMP_MS 300               //   then ramps on to 1 over this long
 #define FIXED_SEP_DEFAULT 0.065f       // The eye gap, metres
 #define FIXED_SIZE_DEFAULT 50.0f       // The display size, percent. The page's defaults are the same.
 // How far away Virtual Desktop's cinema screen feels, by V in the headset on 2026-11-02, smallest and largest size
 // (V first said 5 or 10 m, then chose 5).
 #define SCREEN_SMALLEST 30.0f
 #define SCREEN_LARGEST 5.0f
-#define FIXED_WEAPON_DEFAULT 1.0f      // [Stereo] WeaponDistance, metres
-// A thunk: mov rax,[renderer global]; mov rcx,[rax+4680h]; jmp getter. Matches three thunks, so the jmp is checked too.
-static const char AOB_CAMERA_THUNK[] = "48 8B 05 ?? ?? ?? ?? 48 8B 88 80 46 00 00 E9";
-// The getters, like the weapon's: under the lock, return the float at +0x570 or +0x56C.
-static const char AOB_SEP_GETTER[] =
-    "48 89 5C 24 08 57 48 83 EC 20 48 8B F9 48 83 C1 38 E8 ?? ?? ?? ?? F3 0F 10 87 70 05 00 00 48 8D 4F 38 "
-    "48 8B 5C 24 30 48 83 C4 20 5F E9";
-static const char AOB_CONV_GETTER[] =
-    "48 89 5C 24 08 57 48 83 EC 20 48 8B F9 48 83 C1 38 E8 ?? ?? ?? ?? F3 0F 10 87 6C 05 00 00 48 8D 4F 38 "
-    "48 8B 5C 24 30 48 83 C4 20 5F E9";
-// The stereo update's start, through its stack arguments: byte [rsp+98h] and the float at [rsp+90h], which is 1 over
-// the camera's projection M00 (its caller divides by [camera+270h]), so tan(hfov / 2).
+// The getters: mov rax,[renderer global]; rdi = rax->odyssey; lock; return the float at +0x570 or +0x56C.
+static const char AOB_CAMERA_SEP[] =
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B B8 80 46 00 00 48 8D 4F 38 E8 ?? ?? ?? ?? "
+    "F3 0F 10 87 70 05 00 00";
+static const char AOB_CAMERA_CONV[] =
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B B8 80 46 00 00 48 8D 4F 38 E8 ?? ?? ?? ?? "
+    "F3 0F 10 87 6C 05 00 00";
+// The stereo update's start (the object's stereo state, od+40h, in rcx), through its stack arguments' float at
+// [rbp+98h] (rbp = the entry rsp - 58h: so 40h above the return address), which is 1 over the camera's projection M00
+// (its caller divides by [camera+270h]), so tan(hfov / 2).
 static const char AOB_STEREO_UPDATE[] =
-    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 50 48 8B F9 0F 29 74 24 40 48 83 C1 38 49 8B F1 "
-    "49 8B E8 0F 28 F1 E8 ?? ?? ?? ?? 0F B6 84 24 98 00 00 00 48 8D 4F 40 F3 0F 10 84 24 90 00 00 00";
-
-// The end of the fade while aiming: weapon = x * its base; separation = x * itself. So x is the weapon's over its base.
-static const char AOB_STEREO_FADE[] =
-    "F3 0F 59 B7 40 05 00 00 F3 0F 59 87 30 05 00 00 F3 0F 11 B7 3C 05 00 00 F3 0F 11 87 30 05 00 00";
+    "48 8B C4 55 56 57 41 55 41 57 48 8D 68 A8 48 81 EC 30 01 00 00 0F 29 78 A8 48 8D 71 38 44 0F 29 90 78 FF FF FF "
+    "48 8B F9 44 0F 29 98 68 FF FF FF BA 08 00 00 00 F3 44 0F 10 9D 98 00 00 00";
+// In it, the aiming argument (the next one up the stack) stored at state+568h (od+5A8h), which takes both separation
+// targets to 0 while it's set.
+static const char AOB_STEREO_AIM[] =
+    "44 0F B6 AD A0 00 00 00 89 87 5C 05 00 00 F3 41 0F 10 A0 24 08 00 00 F3 0F 11 A7 60 05 00 00 44 88 AF 68 05 00 00";
+// In the settings setter (od in rbp, the settings in rsi): od+6Ch = max(Depth's curve, 0), and od+70h = Weapon Depth.
+static const char AOB_STEREO_DEPTH[] = "0F 2F 06 48 8D 44 24 38 C7 44 24 38 00 00 00 00 48 0F 42 C6 8B 00 89 45 6C";
+static const char AOB_STEREO_WEAPON[] = "8B 46 04 89 45 70 8B 46 08 89 85 C4 04 00 00";
 
 typedef uintptr_t (*ResolveFn)(uint32_t hash);
 typedef void (*O3dChangedFn)(uint8_t *event);
 typedef uint8_t (*SetFgFn)(int32_t index, uint8_t mode);
 typedef uint64_t *(*FlagComputeFn)(uint8_t *renderer, uint64_t *flags, void *frame, void *settings);
-typedef uint8_t (*DlssgEnabledFn)(uint8_t *sl);
-typedef uint8_t (*FsrFgEnabledFn)(const uint8_t *fsr);
 typedef void *(*RootFn)(void);
 typedef void *(*FindFn)(void *parent, uint64_t cname);
-typedef int64_t (*PlaneOverrideFn)(float *override, uint8_t *camera);
 typedef int64_t (*CameraBuildFn)(uint8_t *camera);
 // What ink's layer tick gets: the time, the UI view, the screen the layer's controllers place things in (the render
 // window's) and a flag.
@@ -430,11 +415,9 @@ typedef struct {
 typedef int64_t (*LayerTickFn)(uint8_t *layer, const LayerTick *tick, void *jobs);
 typedef int64_t (*LayerResizeFn)(uint8_t *layer, int32_t width, int32_t height);
 typedef int64_t (*LayerTargetFn)(uint8_t *layer, int32_t width, int32_t height, void *target);
-typedef void (*CbUploadFn)(uint32_t slot, uint32_t size, const void *data);
+typedef void *(*CbMapFn)(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t size); // rdx: unused by the map
 typedef const uint8_t *(*NativeTypeFn)(const void *object);
-typedef float (*WeaponSepFn)(void *settings);
 typedef float (*CameraFloatFn)(void *renderer);
-typedef uint8_t *(*BoolVarFn)(uint64_t group, uint64_t name);
 typedef void (*BoolSetFn)(uint8_t *var, uint8_t value, uint8_t mode);
 typedef void (*ListSetFn)(uint8_t *var, int32_t index, uint8_t mode);
 
@@ -449,32 +432,28 @@ static struct {
     O3dChangedFn o3dOrig;
     SetFgFn setFgOrig;
     FlagComputeFn flagOrig;
-    DlssgEnabledFn dlssgOrig;
-    FsrFgEnabledFn fsrEnabled;    // the game's IsFsrFgEnabled; NULL if its checks failed (FSR keeps the game's rule)
+    int fsr;                      // the FSR checks passed (else FSR keeps the game's rule)
     int xess;                     // the XeSS checks passed (else XeSS keeps the game's rule)
+    uint8_t *clearJumps[3];       // FlagCompute's three stereo clears' jnz rel8 (88, 89, 75; NULL: keeps the game's)
+    volatile LONG clearsOpen;     //   they're open (CLEAR_JNZ_OPEN): set while SBSDebug is on
+    volatile LONG clearsBusy;     //   a thread is changing them
     RootFn root;
     FindFn group, var;
     const uint64_t *presetsName, *fgName; // the CNames SetFrameGeneration passes
     const uint8_t *sbsVar;
     int framegen;                 // the frame generation hooks are attached (not only the handler's)
-    DWORD tls;                    // per thread: a T_* state, while FlagCompute runs on that thread
     volatile DWORD handlerThread; // the thread running the 3D Mode handler, 0 when it isn't running
     int offAsked;                 // that handler call asked for Frame Generation Off (its 3D-on branch)
     uint32_t *keptFlags;          // and it was kept: Frame Generation's flags, NULL if not kept
     RestoreCount dlssgCount, fsrCount, xessCount;
-    PlaneOverrideFn planeOrig;
-    CameraBuildFn cameraBuild;    // the game's camera build, which the plane rebuild calls
-    RestoreCount gunCount;        // plane rebuilds whose eye cameras were put back
-    WeaponSepFn sepOrig;          // the weapon separation getter (NULL if not hooked)
+    CameraFloatFn sepOrig;        // the weapon separation getter (NULL if not hooked)
+    int rtRule;                   //   the ray tracing rule applies: the settings lookups were found
     volatile LONG sepZeroed;      //   it last answered 0 for ray tracing (for the log)
-    volatile LONG gapTenths;      // the eye gap last logged, in 0.1 mm, plus 1 (0: none yet)
-    volatile DWORD gapTick;       //   and when
     uint8_t *volatile rtVars[5];  // the ray tracing settings (RT_BOOLS, then RT Lighting), found when 3D Mode goes on
     int32_t rtLightingOff;        //   RT Lighting's index of Off
     int rtSearched;               //   looked for once (the settings exist from start-up, so a miss stays a miss)
-    volatile LONG rtState;        // RT_* (what the gun hook last saw, for the log)
-    BoolVarFn boolVar;            // the effects off (all set when its checks passed, else NULL): the game's lookup
-    BoolSetFn boolSet;            //   of a bool setting, its bool setter, its list setter, and the CNames of the two
+    FindFn boolFind;              // the effects off (all set when its checks passed, else NULL): the game's lookup
+    BoolSetFn boolSet;            //   of a bool setting in a group, its bool setter, its list setter, and the CNames of the two
     ListSetFn listSet;            //   settings the game turns off itself (read when used: filled at run time)
     const uint64_t *gameOff[2];
     const uint64_t *effectsGroup; //   and the CName of their group ("/graphics/basic"), the group used for all six
@@ -488,16 +467,18 @@ static struct {
     volatile LONG logTick;     // GetTickCount of the last log line
     volatile LONG busy;        // a thread is in the tick or the keys (they share what's below with no lock)
     volatile LONG reloadTick;  // GetTickCount of the last settings check from ink's layer tick (settings_tick)
-    int fadeChecked;           // the weapon's fields are the fade's (else only "faded right out" is seen)
-    wchar_t ini[MAX_PATH];     // Braindance3D-Settings.ini ("" without a folder)
-    FILETIME iniTime;          // when it was last read
+    int fadeChecked;           // the aim flag, Depth and Weapon Depth are where the checks found them (else only
+                               // "faded right out" is seen, and Depth and Weapon Depth count as 1)
+    volatile LONG fading;      // the fade: the game's separation is going to 0 for aiming, or coming back
+    volatile float fadeFrom;   //   what it was when aiming began
+    volatile float lastSep;    //   the game's separation at the last read outside a fade
+    volatile DWORD aimEnded;   //   when aiming ended (0: still aiming)
+    volatile DWORD rampStart;  //   when the fade's end began ramping to 1 (0: not yet)
+    volatile float rampFrom;   //   the fade then
     wchar_t modIni[MAX_PATH];  // Mod Settings' user.ini ("" without a folder)
     FILETIME modIniTime;       // when it was last read
     volatile LONG fixed;       // fixed mode is on
-    volatile float sep, conv, weaponDistance; // the eye gap, the distance from the screen, [Stereo] WeaponDistance
-    uint8_t *weaponConvVar;    // the WeaponConvergenceDistance config var (NULL: the weapon keeps the game's)
-    float weaponConvGame;      // its value while ours is written
-    int weaponConvWritten;
+    volatile float sep, conv;  // the eye gap, the distance from the screen
     int wasActive;             // for the log
     volatile LONG keyTick;     // GetTickCount of the last look at the keys
     int keyDown;               // Ctrl+F8 was down then
@@ -541,7 +522,8 @@ enum { LAYER_OTHER = 1, LAYER_LOADING = 2, LAYER_UNKNOWN = 3, LAYER_PER_EYE = 4 
 static struct {
     LayerResizeFn resizeOrig;
     LayerTargetFn targetOrig;
-    CbUploadFn uploadOrig;
+    CbMapFn mapOrig;
+    uintptr_t mapReturn;                         // where the camera constants builder's map call returns to
     const void *resizeFn, *targetFn;             // the game's layer resize and target (what a layer's slots hold)
     volatile LONG on;                            // all three hooks are attached
     struct { const uint8_t *layer; DWORD tick; } stuck[4]; // per-eye layers whose layout didn't take, and when
@@ -556,26 +538,6 @@ static struct {
 // Read by name from bd3d_stub_stereo_update.
 __attribute__((used)) volatile float bd3d_stereo_tan;   // tan(hfov / 2) of the last stereo update, 0: none yet
 __attribute__((used)) void *bd3d_stereo_update_orig;
-
-// Per-thread state in fg.tls (a TLS slot, not __thread, which would need libwinpthread with some MinGW builds).
-// TS_OUTSIDE: not inside FlagCompute; TS_NOT_ASKED: inside, and the view didn't pass the frame generation checks (so
-// far); TS_DLSSG_OFF / ON: it did, and IsDlssgEnabled answered no / yes.
-enum { TS_OUTSIDE, TS_NOT_ASKED, TS_DLSSG_OFF, TS_DLSSG_ON };
-// Both keep the thread's last-error value (TlsGetValue clears it), which the game's code around the hooks may use.
-static uintptr_t thread_state(void)
-{
-    DWORD err = GetLastError();
-    uintptr_t v = (uintptr_t)TlsGetValue(fg.tls);
-    SetLastError(err);
-    return v;
-}
-
-static void set_thread_state(uintptr_t v)
-{
-    DWORD err = GetLastError();
-    TlsSetValue(fg.tls, (void *)v);
-    SetLastError(err);
-}
 
 // ---------------------------------------------------------------- byte patterns
 
@@ -791,7 +753,7 @@ static int is_fsr(const char *value) { return strcmp(value, "FSR3") == 0 || strc
 static int runs_in_3d(const uint8_t *var, const char *value)
 {
     if (strcmp(value, "DLSS") == 0) return offers(var, "DLSS");
-    if (is_fsr(value)) return fg.fsrEnabled && offers(var, value);
+    if (is_fsr(value)) return fg.fsr && offers(var, value);
     if (strcmp(value, "XESS") == 0) return fg.xess && offers(var, value);
     return 0;
 }
@@ -809,7 +771,7 @@ static int keep_in_3d(const uint8_t *var, const char *value, int known)
 // ---------------------------------------------------------------- hooks
 
 // The game is built with MSVC's whole-program optimiser, which lets a caller keep using a volatile register across a
-// call when it knows the callee leaves it alone: FlagCompute reads rcx again after calling IsDlssgEnabled. C code
+// call when it knows the callee leaves it alone (2.5's FlagCompute read rcx again after calling IsDlssgEnabled). C code
 // (ours, kernel32's) doesn't keep such promises, so every hook is entered through this thunk. It saves rcx, rdx,
 // r8-r11 and xmm0-xmm5 around the C function and returns its rax; the arguments stay in their registers (no hooked
 // function takes more than four). The unwind info covers the pushes and the stack allocation. Only the low 128 bits of
@@ -840,6 +802,24 @@ static int keep_in_3d(const uint8_t *var, const char *value, int known)
             "movdqu 0x30(%rsp), %xmm1\nmovdqu 0x40(%rsp), %xmm2\n"                                                  \
             "movdqu 0x50(%rsp), %xmm3\nmovdqu 0x60(%rsp), %xmm4\nmovdqu 0x70(%rsp), %xmm5\n"                      \
             "add $0x88, %rsp\npop %r11\npop %r10\npop %r9\npop %r8\npop %rdx\npop %rcx\nret\n.seh_endproc\n")
+
+// The same, but the C function also gets the caller's return address, as a fifth argument after the hooked function's
+// four (which stay in their registers, rdx included, so the hook passes the caller's own rdx on to the original). The
+// frame is 0x10 larger: the fifth argument sits at 0x20 above the shadow space, the xmm registers from 0x30, and at
+// the call the return address is 0xC8 up: six pushes and 0x98.
+#define REGISTER_KEEPING_CALLER_THUNK(thunk, impl)                                                                  \
+    __asm__(".text\n.p2align 4\n.globl " #thunk "\n.def " #thunk "; .scl 2; .type 32; .endef\n"                  \
+            ".seh_proc " #thunk "\n" #thunk ":\n"                                                                   \
+            "push %rcx\n.seh_pushreg %rcx\npush %rdx\n.seh_pushreg %rdx\npush %r8\n.seh_pushreg %r8\n"             \
+            "push %r9\n.seh_pushreg %r9\npush %r10\n.seh_pushreg %r10\npush %r11\n.seh_pushreg %r11\n"             \
+            "sub $0x98, %rsp\n.seh_stackalloc 0x98\n.seh_endprologue\n" /* rsp is 16-aligned here */             \
+            "movdqu %xmm0, 0x30(%rsp)\nmovdqu %xmm1, 0x40(%rsp)\nmovdqu %xmm2, 0x50(%rsp)\n"                      \
+            "movdqu %xmm3, 0x60(%rsp)\nmovdqu %xmm4, 0x70(%rsp)\nmovdqu %xmm5, 0x80(%rsp)\n"                      \
+            "mov 0xc8(%rsp), %rax\nmov %rax, 0x20(%rsp)\n"                                                         \
+            "call " #impl "\n"                                                                                      \
+            "movdqu 0x30(%rsp), %xmm0\nmovdqu 0x40(%rsp), %xmm1\nmovdqu 0x50(%rsp), %xmm2\n"                      \
+            "movdqu 0x60(%rsp), %xmm3\nmovdqu 0x70(%rsp), %xmm4\nmovdqu 0x80(%rsp), %xmm5\n"                      \
+            "add $0x98, %rsp\npop %r11\npop %r10\npop %r9\npop %r8\npop %rdx\npop %rcx\nret\n.seh_endproc\n")
 
 #define HOOK __attribute__((used, noinline, noclone)) static // called by name from its thunk
 
@@ -879,6 +859,9 @@ static uint64_t cname(const char *s)
     while (*s) h = (h ^ (uint8_t)*s++) * 0x100000001B3ull;
     return h;
 }
+
+// A bool setting's var, found the way the 3D Mode handler finds its two: find(group(root(), group), name).
+static uint8_t *bool_var(uint64_t group, uint64_t name) { return (uint8_t *)fg.boolFind(fg.group(fg.root(), group), name); }
 
 // The screen effects that ghost or blur in side by side, all in /graphics/basic. The game itself turns the first two
 // off; they're set again (to the value it just set) so the list doesn't depend on which two those are.
@@ -927,7 +910,7 @@ static void hud_effects_off(void)
 {
     uint64_t group = cname("/accessibility/interface");
     for (int i = 0; i < HUD_REMOVAL_COUNT; i++) {
-        uint8_t *var = fg.boolVar(group, cname(HUD_REMOVALS[i]));
+        uint8_t *var = bool_var(group, cname(HUD_REMOVALS[i]));
         if (!readable(var, SETTING_SIZE)) {
             plugin_log(1, "effects: couldn't find the %s setting, left as it is", HUD_REMOVALS[i]);
             continue;
@@ -952,7 +935,7 @@ static void effects_off(void)
     char done[160] = "";
     int count = 0;
     for (int i = 0; i < EFFECT_COUNT; i++) {
-        uint8_t *var = fg.boolVar(basic, cname(EFFECTS[i]));
+        uint8_t *var = bool_var(basic, cname(EFFECTS[i]));
         if (!readable(var, SETTING_SIZE)) {
             plugin_log(1, "effects: couldn't find the %s setting, left as it is", EFFECTS[i]);
             continue;
@@ -985,23 +968,19 @@ static const char *const RT_BOOLS[] = { "RayTracing", "RayTracedPathTracing", "R
 #define RT_BOOL_COUNT 4
 #define RT_LIGHTING RT_BOOL_COUNT // fg.rtVars: RT Lighting's var after the bools
 _Static_assert(sizeof(fg.rtVars) / sizeof(fg.rtVars[0]) == RT_BOOL_COUNT + 1, "fg.rtVars: RT_BOOLS and RT Lighting");
-#define RT_UNKNOWN 0    // fg.rtState: not looked at yet
-#define RT_OFF 1        //   none on (RT Reflections may be): the weapon gets its depth
-#define RT_ON 2         //   one is on: the weapon stays flat
-#define RT_UNREADABLE 3 //   the settings weren't found: the weapon stays flat
 
 // Finds the ray tracing settings vars, once (they live as long as the game). Called from the 3D Mode handler hook on
-// the handler's thread, right after the handler turned 3D Mode on, so before any eye camera exists: the gun hook on
-// the render threads only reads what this found. Asks only for names the 2.5 game has: the game's lookups stop the
+// the handler's thread, right after the handler turned 3D Mode on, so before any eye camera exists: the weapon separation hook on
+// the render threads only reads what this found. Asks only for names the 2.51 game has (its options.json): the game's lookups stop the
 // game on a name they don't know. Does nothing if the lookups weren't found at load (their checks failed).
 static void find_rt_vars(void)
 {
-    if (fg.rtSearched || !fg.boolVar || !fg.var) return;
+    if (fg.rtSearched || !fg.boolFind || !fg.var) return;
     fg.rtSearched = 1; // only the handler's thread gets here
     uint64_t group = cname("/graphics/raytracing");
     uint8_t *vars[RT_BOOL_COUNT + 1];
     for (int i = 0; i < RT_BOOL_COUNT; i++)
-        if (!readable(vars[i] = fg.boolVar(group, cname(RT_BOOLS[i])), BOOL_SETTING_VALUE + 1)) {
+        if (!readable(vars[i] = bool_var(group, cname(RT_BOOLS[i])), BOOL_SETTING_VALUE + 1)) {
             plugin_log(1, "gun: couldn't find the %s setting: the weapon stays flat", RT_BOOLS[i]);
             return;
         }
@@ -1019,7 +998,7 @@ static void find_rt_vars(void)
     fg.rtLightingOff = off;
     for (int i = 0; i < RT_BOOL_COUNT; i++) fg.rtVars[i] = vars[i];
     MemoryBarrier();
-    fg.rtVars[RT_LIGHTING] = vars[RT_LIGHTING]; // last: the gun hook reads the others once it sees this
+    fg.rtVars[RT_LIGHTING] = vars[RT_LIGHTING]; // last: the weapon separation hook reads the others once it sees this
     plugin_log(2, "gun: found the ray tracing settings (RayTracedLighting's Off at %d)", (int)off);
 }
 
@@ -1037,24 +1016,6 @@ static const char *ray_tracing_on(int *found)
     // RT Lighting's applied index.
     return *(const volatile int32_t *)(fg.rtVars[RT_LIGHTING] + SETTING_APPLIED) != fg.rtLightingOff
                ? "RayTracedLighting" : NULL;
-}
-
-// Whether the weapon gets its depth now (none of those ray tracing settings on). Logs each change.
-static int gun_allowed(void)
-{
-    int found;
-    const char *on = ray_tracing_on(&found);
-    LONG state = !found ? RT_UNREADABLE : on ? RT_ON : RT_OFF;
-    if (fg.rtState != state && InterlockedExchange(&fg.rtState, state) != state) {
-        if (state == RT_UNREADABLE)
-            plugin_log(1, "gun: the ray tracing settings weren't found: the weapon stays flat, as in the game");
-        else if (state == RT_ON)
-            plugin_log(1, "gun: ray tracing is on (%s): the weapon stays flat, as in the game (its ray-traced light "
-                          "and shadows would differ between the eyes)", on);
-        else
-            plugin_log(1, "gun: no path tracing, RT Lighting or RT shadows: the weapon has depth");
-    }
-    return state == RT_OFF;
 }
 
 HOOK void hook_o3d_changed(uint8_t *event)
@@ -1075,10 +1036,11 @@ HOOK void hook_o3d_changed(uint8_t *event)
     menus_note_3d_mode(offAsked);
     if (flags) ungrey(flags);
     // The game's own effects off ran under the same condition, in the branch that asked for Frame Generation Off.
-    if (offAsked && ev1 == EVENT_MENU && ev0 == EVENT_NO_MENU && fg.boolVar && fg.framegen && sbs_debug())
+    if (offAsked && ev1 == EVENT_MENU && ev0 == EVENT_NO_MENU && fg.boolFind && fg.framegen && sbs_debug())
         effects_off();
-    // The gun hook's ray tracing check: its settings, found here (on this thread) before any eye camera exists.
-    if (offAsked && fg.planeOrig) find_rt_vars();
+    // The weapon separation hook's ray tracing check: its settings, found here (on this thread) before any eye camera
+    // exists.
+    if (offAsked && fg.rtRule) find_rt_vars();
 }
 
 // Whether this SetFrameGeneration call is the 3D Mode handler's own "Off": (0, 1), on its thread, while it runs.
@@ -1103,12 +1065,12 @@ static int keep_frame_generation(void)
         const char *why = "";
         if (!known || strcmp(value, "Off") == 0 || strcmp(value, "DLSS") == 0) {
             if (!offers(var, "DLSS"))
-                why = fg.fsrEnabled ? (fg.xess ? " (the game offers neither DLSS frame generation, FSR3 nor XESS)"
+                why = fg.fsr ? (fg.xess ? " (the game offers neither DLSS frame generation, FSR3 nor XESS)"
                                                : " (the game offers neither DLSS frame generation nor FSR3, and the "
                                                  "XeSS checks at start-up failed)")
                                     : " (the game offers no DLSS frame generation: not an RTX 40 or 50, or another mod "
                                       "such as OptiScaler holds DLSS-G; and the FSR checks at start-up failed)";
-        } else if (is_fsr(value) && !fg.fsrEnabled)
+        } else if (is_fsr(value) && !fg.fsr)
             why = " (the FSR checks at start-up failed, see above)";
         else if (strcmp(value, "XESS") == 0 && !fg.xess)
             why = " (the XeSS checks at start-up failed, see above)";
@@ -1130,55 +1092,53 @@ HOOK uint8_t hook_set_fg(int32_t index, uint8_t mode)
     return fg.setFgOrig(index, mode);
 }
 
-HOOK uint8_t hook_dlssg_enabled(uint8_t *sl)
+// FlagCompute's stereo clears follow SBSDebug: open while it's on (each feature set from the game's own decision for the
+// view), as the game has them while it's off. Called before every FlagCompute: changes bytes only when SBSDebug changed
+// since the last change (in practice once, at start). One thread changes them; the others run FlagCompute meanwhile with
+// each jump either way, both whole jumps of the game's own. That is safe as cross-modifying code: each change is one
+// byte, the jnz's displacement, inside one instruction that doesn't cross a cache line or a 16-byte fetch block by
+// itself being changed, so another core executes either the old or the new instruction, never a mix (and either is
+// valid); FlushInstructionCache then makes the new one current. A byte that doesn't hold the value it should have
+// before the change (another mod's patch, or a game update the checks missed) is left as it is and never touched again
+// (logged once): its feature keeps whatever that byte does.
+static const char *const CLEAR_NAMES[3] = { "DLSS-G", "FSR", "XeSS" };
+
+static void flag_compute_rule(void)
 {
-    uint8_t on = fg.dlssgOrig(sl);
-    if (thread_state() != TS_OUTSIDE) set_thread_state(on ? TS_DLSSG_ON : TS_DLSSG_OFF);
-    return on;
+    LONG open = sbs_debug();
+    if (fg.clearsOpen == open || InterlockedCompareExchange(&fg.clearsBusy, 1, 0) != 0) return;
+    DWORD err = GetLastError(); // the game's code around the hooks may use it
+    uint8_t want = open ? CLEAR_JNZ_GAME : CLEAR_JNZ_OPEN, write = open ? CLEAR_JNZ_OPEN : CLEAR_JNZ_GAME;
+    uint8_t *lo = NULL, *hi = NULL;
+    for (int i = 0; i < 3; i++)
+        if (fg.clearJumps[i]) {
+            if (*fg.clearJumps[i] != want) {
+                plugin_log(1, "framegen: FlagCompute's %s stereo clear holds %02X, not %02X: left as it is (another mod?)",
+                           CLEAR_NAMES[i], (unsigned)*fg.clearJumps[i], (unsigned)want);
+                fg.clearJumps[i] = NULL;
+                continue;
+            }
+            if (!lo || fg.clearJumps[i] < lo) lo = fg.clearJumps[i];
+            if (!hi || fg.clearJumps[i] > hi) hi = fg.clearJumps[i];
+        }
+    DWORD old;
+    if (lo && VirtualProtect(lo, (SIZE_T)(hi - lo + 1), PAGE_EXECUTE_READWRITE, &old)) {
+        for (int i = 0; i < 3; i++)
+            if (fg.clearJumps[i]) *(volatile uint8_t *)fg.clearJumps[i] = write;
+        VirtualProtect(lo, (SIZE_T)(hi - lo + 1), old, &old);
+        FlushInstructionCache(GetCurrentProcess(), lo, (SIZE_T)(hi - lo + 1));
+        plugin_log(1, open ? "framegen: SBSDebug is on: FlagCompute sets frame generation on stereo frames as on flat ones"
+                           : "framegen: SBSDebug is off: FlagCompute keeps frame generation off on stereo frames, the "
+                             "game's rule");
+    } else if (lo) {
+        plugin_log(1, "framegen: couldn't change FlagCompute's stereo rule (error %lu)", (unsigned long)GetLastError());
+    }
+    InterlockedExchange(&fg.clearsOpen, open); // also when it failed: not tried again every frame
+    fg.clearsBusy = 0;
+    SetLastError(err);
 }
 
-// Whether a stereo view's feature goes back on: it isn't set, so only the original's "and not stereo" can have taken
-// it away, and the game's own decision for the view said yes.
-static int stereo_view_without(uint64_t features, int feature)
-{
-    return (features & FEATURE_BIT(FEATURE_STEREO)) && !(features & FEATURE_BIT(feature)) && sbs_debug();
-}
-
-// Feature 88: the original's DLSS-G decision for the view (state, a TS_* value) said yes.
-static int should_restore_dlssg(uintptr_t state, uint64_t features)
-{
-    return state == TS_DLSSG_ON && stereo_view_without(features, FEATURE_DLSSG);
-}
-
-// Whether the game's IsFsrFgEnabled says yes for this renderer's FSR object (FSR3 or FSR4 frame generation: the FSR
-// object turns it on only while the mode chosen is the one the game started with).
-static int fsr_fg_enabled(const uint8_t *renderer)
-{
-    const uint8_t *fsr = renderer ? *(const uint8_t *const *)(renderer + RENDERER_FSR) : NULL;
-    return fsr && fg.fsrEnabled(fsr);
-}
-
-// Feature 89: the view passed the frame generation checks (the original asked about DLSS-G, so it also asked
-// IsFsrFgEnabled), and IsFsrFgEnabled says yes. Asked last: it's a call. The checks before IsDlssgEnabled don't depend
-// on DLSS-G being there, and the Streamline object always exists (FlagCompute writes to it either way), so a PC without
-// DLSS-G (AMD, Intel) is asked too.
-static int should_restore_fsr(uintptr_t state, uint64_t features, const uint8_t *renderer)
-{
-    return fg.fsrEnabled && (state == TS_DLSSG_OFF || state == TS_DLSSG_ON) &&
-           stereo_view_without(features, FEATURE_FSR_FG) && fsr_fg_enabled(renderer);
-}
-
-// Feature 75: the view passed the frame generation checks (so the original read the XeSS flag too), and the XeSS
-// object's "frame generation on" flag is set (only while the game runs XeSS frame generation, chosen at start).
-static int should_restore_xess(uintptr_t state, uint64_t features, const uint8_t *renderer)
-{
-    if (!fg.xess || (state != TS_DLSSG_OFF && state != TS_DLSSG_ON) || !stereo_view_without(features, FEATURE_XESS_FG))
-        return 0;
-    const uint8_t *xess = renderer ? *(const uint8_t *const *)(renderer + RENDERER_XESS) : NULL;
-    return xess && xess[XESS_FG_ON];
-}
-
-// Counts a restored frame; logs the first one and then a count once a minute.
+// Counts a frame with frame generation on in 3D; logs the first one and then a count once a minute.
 static void count_restored(RestoreCount *c, const char *name)
 {
     LONG64 n = InterlockedIncrement64(&c->restored);
@@ -1199,150 +1159,48 @@ static void loading_flags(uint64_t *bits);
 // Returns what the original returns (the flags): its caller reads the bits through it.
 HOOK uint64_t *hook_flag_compute(uint8_t *renderer, uint64_t *flags, void *frame, void *settings)
 {
-    uintptr_t outer = thread_state(); // TS_OUTSIDE, unless FlagCompute ever runs inside itself
-    set_thread_state(TS_NOT_ASKED);
+    flag_compute_rule();
     uint64_t *ret = fg.flagOrig(renderer, flags, frame, settings);
-    uintptr_t state = thread_state();
-    set_thread_state(outer);
     uint64_t *bits = ret ? ret : flags;
-    if (should_restore_dlssg(state, bits[1])) {
-        bits[1] |= FEATURE_BIT(FEATURE_DLSSG);
-        count_restored(&fg.dlssgCount, "DLSS");
-    }
-    if (should_restore_fsr(state, bits[1], renderer)) {
-        bits[1] |= FEATURE_BIT(FEATURE_FSR_FG);
-        count_restored(&fg.fsrCount, "FSR");
-    }
-    if (should_restore_xess(state, bits[1], renderer)) {
-        bits[1] |= FEATURE_BIT(FEATURE_XESS_FG);
-        count_restored(&fg.xessCount, "XeSS");
+    if ((bits[1] & FEATURE_BIT(FEATURE_STEREO)) && fg.clearsOpen) {
+        if (fg.clearJumps[0] && (bits[1] & FEATURE_BIT(FEATURE_DLSSG))) count_restored(&fg.dlssgCount, "DLSS");
+        if (fg.clearJumps[1] && (bits[1] & FEATURE_BIT(FEATURE_FSR_FG))) count_restored(&fg.fsrCount, "FSR");
+        if (fg.clearJumps[2] && (bits[1] & FEATURE_BIT(FEATURE_XESS_FG))) count_restored(&fg.xessCount, "XeSS");
     }
     loading_flags(bits); // last: frame generation goes on as in any flat frame
     return ret;
 }
 
-// The eye cameras of a centre camera and their places.
-typedef struct {
-    uint8_t *eye[2];
-    uint8_t position[2][CAMERA_POSITION_SIZE];
-    uint8_t world[2][CAMERA_WORLD_SIZE];
-} EyePlaces;
-
-// Notes where a centre camera's eye cameras are. 0 if it has none (a plane without stereo, or 3D Mode off).
-static int keep_eye_places(const uint8_t *camera, EyePlaces *kept)
-{
-    if (!camera || !(camera[CAMERA_FLAGS] & CAMERA_HAS_EYES)) return 0;
-    for (int e = 0; e < 2; e++) {
-        uint8_t *eye = *(uint8_t *const *)(camera + (e ? CAMERA_RIGHT_EYE : CAMERA_LEFT_EYE));
-        if (!eye) return 0;
-        kept->eye[e] = eye;
-        memcpy(kept->position[e], eye + CAMERA_POSITION, CAMERA_POSITION_SIZE);
-        memcpy(kept->world[e], eye + CAMERA_WORLD, CAMERA_WORLD_SIZE);
-    }
-    return 1;
-}
-
-// Puts each eye camera the rebuild moved back at its place and builds it again there, the way the rebuild built it
-// (the camera build, which also runs any other hook on it). An eye that didn't move (the plane already matched its
-// override, so nothing was rebuilt, or the eyes sit at the centre, as while aiming) is left alone. Returns how many
-// were put back.
-static int restore_eye_places(const EyePlaces *kept)
-{
-    int moved = 0;
-    for (int e = 0; e < 2; e++) {
-        uint8_t *eye = kept->eye[e];
-        if (memcmp(eye + CAMERA_POSITION, kept->position[e], CAMERA_POSITION_SIZE) == 0) continue;
-        memcpy(eye + CAMERA_POSITION, kept->position[e], CAMERA_POSITION_SIZE);
-        memcpy(eye + CAMERA_WORLD, kept->world[e], CAMERA_WORLD_SIZE);
-        fg.cameraBuild(eye);
-        moved++;
-    }
-    return moved;
-}
-
-// Counts a rebuild whose eyes were put back; logs the first one and then a count once a minute.
-static void count_gun(const EyePlaces *kept)
-{
-    LONG64 n = InterlockedIncrement64(&fg.gunCount.restored);
-    DWORD now = GetTickCount();
-    if (n == 1) {
-        const float *l = (const float *)kept->world[0], *r = (const float *)kept->world[1];
-        plugin_log(1, "gun: first weapon view built with its own eye cameras (right eye %.1f, %.1f, %.1f mm from the "
-                      "left)",
-                   1000.0f * (r[0] - l[0]), 1000.0f * (r[1] - l[1]), 1000.0f * (r[2] - l[2]));
-        fg.gunCount.lastSummary = now;
-    } else if (now - fg.gunCount.lastSummary >= 60000) { // from several threads: a count can be off by a few, harmless
-        plugin_log(1, "gun: %lld weapon views built with their own eye cameras (%lld in the last minute)", (long long)n,
-                   (long long)(n - fg.gunCount.lastRestored));
-        fg.gunCount.lastSummary = now;
-        fg.gunCount.lastRestored = n;
-    }
-}
-
-// Weapon Depth as the view producer reads it each frame. While the gun hook keeps the weapon flat for ray tracing
-// (gun_allowed's settings on, or not found yet; in side by side) it answers 0, as if Weapon Depth were 0: the game's
-// flat weapon then sits at screen depth in both eyes, with no shift between them (above 0 the flat picture is only
-// slid apart, which looks wrong). The setting itself keeps its value, so once those are off the weapon gets its depth from
-// it again.
+// The weapon's eye gap as the view producer reads it each frame. While ray tracing would light the two eyes' weapon
+// differently (ray_tracing_on's settings on, or not found yet; in side by side) it answers 0, as if Weapon Depth were 0:
+// the plane rebuild then puts both eye cameras at the centre, and the weapon sits flat at screen depth. The setting
+// itself keeps its value, so once those are off the weapon gets its depth from it again. Without the settings lookups
+// (rtRule 0) the rule is off and only Fixed 3D's share applies.
 static int stereo_active(void);
 static float stereo_weapon_sep(int flat);
 
-HOOK float hook_weapon_sep(void *settings)
+HOOK float hook_weapon_sep(void *renderer)
 {
     int found = 0;
     const char *on = NULL;
     LONG zero = 0;
-    if (sbs_debug()) {
+    if (fg.rtRule && sbs_debug()) {
         on = ray_tracing_on(&found);
-        zero = !found || on; // settings not found: the gun hook keeps the weapon flat, so at screen depth too
+        zero = !found || on; // settings not found: kept flat
     }
-    if (fg.sepZeroed != zero && InterlockedExchange(&fg.sepZeroed, zero) != zero)
-        plugin_log(1, zero ? "gun: path tracing or RT Lighting or Shadows on (or unknown): the weapon's eye gap is 0 "
-                             "(as Weapon Depth 0)"
-                           : "gun: the weapon's eye gap follows Weapon Depth again");
-    float sep = zero ? 0.0f : fg.sepOrig(settings);
-    // Off side by side the gun hook steps aside, so the weapon is the game's flat one there too.
-    return stereo.sepOrig && stereo_active() ? stereo_weapon_sep(zero || !sbs_debug()) : sep;
-}
-
-// The square root of x >= 0, without the C library's (a few Newton steps from a power of two: plenty for a log).
-static float root(float x)
-{
-    if (x <= 0.0f) return 0.0f;
-    float r = 1.0f;
-    while (r * r < x) r *= 2.0f;
-    for (int i = 0; i < 12; i++) r = 0.5f * (r + x / r);
-    return r;
-}
-
-// Logs the gap between the eye cameras the game placed when it changes by more than 0.5 mm (Weapon Depth, or the
-// fade while aiming), at most once a second, so the log shows what the weapon's depth comes from. The distance, not
-// the world-axis difference, so turning around doesn't change it.
-static void log_gun_gap(const EyePlaces *kept)
-{
-    const float *l = (const float *)kept->world[0], *r = (const float *)kept->world[1];
-    float d[3] = { r[0] - l[0], r[1] - l[1], r[2] - l[2] };
-    LONG tenths = (LONG)(10000.0f * root(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 0.5f); // in 0.1 mm
-    LONG prev = fg.gapTenths - 1; // from several threads: at worst a line too many, harmless
-    DWORD now = GetTickCount();
-    if (prev >= 0 && (tenths - prev <= 5 && prev - tenths <= 5)) return;
-    if (prev >= 0 && now - fg.gapTick < 1000) return;
-    fg.gapTenths = tenths + 1;
-    fg.gapTick = now;
-    plugin_log(1, "gun: the weapon's eye cameras are now %ld.%ld mm apart", (long)(tenths / 10), (long)(tenths % 10));
-}
-
-// Rebuilds the plane as the game does, then puts its eye cameras back where the game had placed them (this frame: the
-// view producer assigns each plane's descriptor, eyes placed, right before calling the override). Returns what the
-// original returns.
-HOOK int64_t hook_plane_override(float *override, uint8_t *camera)
-{
-    EyePlaces kept;
-    int keep = sbs_debug() && keep_eye_places(camera, &kept) && gun_allowed();
-    if (keep) log_gun_gap(&kept);
-    int64_t r = fg.planeOrig(override, camera);
-    if (keep && restore_eye_places(&kept)) count_gun(&kept);
-    return r;
+    if (fg.sepZeroed != zero && InterlockedExchange(&fg.sepZeroed, zero) != zero) {
+        if (!zero)
+            plugin_log(1, "gun: no path tracing, RT Lighting or RT shadows: the weapon's eye gap follows Weapon Depth "
+                          "again");
+        else if (!found)
+            plugin_log(1, "gun: the ray tracing settings weren't found: the weapon's eye gap is 0 (as Weapon Depth 0)");
+        else
+            plugin_log(1, "gun: ray tracing is on (%s): the weapon's eye gap is 0 (as Weapon Depth 0; its ray-traced "
+                          "light and shadows would differ between the eyes)",
+                       on);
+    }
+    float sep = zero ? 0.0f : fg.sepOrig(renderer);
+    return stereo.sepOrig && stereo_active() ? stereo_weapon_sep(zero) : sep;
 }
 
 // ---------------------------------------------------------------- full side by side
@@ -1538,7 +1396,7 @@ static int three_d_mode_on(void)
 {
     uint8_t *var = hud.stereoVar;
     if (!var && !hud.stereoSearched && !InterlockedExchange(&hud.stereoSearched, 1)) {
-        var = fg.boolVar ? fg.boolVar(cname("/video/display"), cname("Odyssey3D_StereoEnabled")) : NULL;
+        var = fg.boolFind ? bool_var(cname("/video/display"), cname("Odyssey3D_StereoEnabled")) : NULL;
         if (readable(var, BOOL_SETTING_VALUE + 1)) hud.stereoVar = var;
         else {
             var = NULL;
@@ -1681,21 +1539,25 @@ static int widen_canvas(float *block, size_t floats, float w, float h)
     return copies;
 }
 
-// The constant upload: an eye's ink canvas camera in a full SBS window, while the per-eye layers are laid out one eye
-// wide, goes up widened (widen_canvas, on a copy); everything else as it is. It follows the layout (hud.oneEye, set
-// from the layer's own size each tick), not the last frame: when a menu closes, the first 3D frames are drawn before
-// the layers are laid out one eye wide again (widened, the left half of a window-wide layout would fill each eye), and
-// when one opens, the render thread can still be drawing a 3D frame laid out one eye wide.
-HOOK void hook_cb_upload(uint32_t slot, uint32_t size, const void *data)
+// The constant buffer map: when the camera constants builder maps its buffer (the call's return address), its block,
+// on its stack and copied in right after the map, is changed first if it's an eye's ink canvas camera in a full SBS
+// window while the per-eye layers are laid out one eye wide (widen_canvas, in place: the builder doesn't read the block
+// again). Every other map goes on as it is, with all four arguments as the caller passed them. ret is the caller's
+// return address, a fifth argument from bd3d_thunk_cb_map. If another plugin hooks the map after this one, its detour
+// is the caller this sees, so the filter never matches and the HUD's canvas isn't widened (the HUD stays squashed in
+// full SBS; nothing else changes).
+// It follows the layout (hud.oneEye, set from the layer's own size each tick), not the last frame: when a menu
+// closes, the first 3D frames are drawn before the layers are laid out one eye wide again (widened, the left half of a
+// window-wide layout would fill each eye), and when one opens, the render thread can still be drawing a 3D frame laid
+// out one eye wide.
+HOOK void *hook_cb_map(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t size, uintptr_t ret)
 {
-    if (size == INK_CAMERA_BYTES && data && hud.oneEye) {
-        const float *p = (const float *)data;
-        int32_t eye = *(const int32_t *)((const uint8_t *)data + INK_CAMERA_EYE);
+    if (ret == hud.mapReturn && size == INK_CAMERA_BYTES && offset == 0 && buffer && hud.oneEye) {
+        float *p = (float *)((uint8_t *)buffer - CONSTS_BLOCK_FROM_BUFFER);
+        int32_t eye = *(const int32_t *)((const uint8_t *)p + INK_CAMERA_EYE);
         float w = p[INK_CAMERA_CANVAS], h = p[INK_CAMERA_CANVAS + 1];
         if ((eye == 1 || eye == 2) && w >= 640.0f && h >= 360.0f && ink_matrix(p, w, h) && hud_eyes(w, h)) {
-            float block[INK_CAMERA_BYTES / sizeof(float)];
-            memcpy(block, data, sizeof(block));
-            int copies = widen_canvas(block, INK_CAMERA_BYTES / sizeof(float), w, h);
+            int copies = widen_canvas(p, INK_CAMERA_BYTES / sizeof(float), w, h);
             LONG64 n = InterlockedIncrement64(&hud.widened);
             if (!hud.widenedLogged && !InterlockedExchange(&hud.widenedLogged, 1))
                 plugin_log(1, "hud: first eye canvas camera widened (%s eye, canvas %.0fx%.0f, %d copies of its matrix): "
@@ -1703,11 +1565,9 @@ HOOK void hook_cb_upload(uint32_t slot, uint32_t size, const void *data)
                            eye == 1 ? "left" : "right", w, h, copies);
             else if ((n & (n - 1)) == 0)
                 plugin_log(2, "hud: %lld eye canvas cameras widened", (long long)n);
-            hud.uploadOrig(slot, size, block);
-            return;
         }
     }
-    hud.uploadOrig(slot, size, data);
+    return hud.mapOrig(buffer, rdx, offset, size);
 }
 
 // A float from an ini file, or fallback (logged) if it's missing, malformed or outside lo..hi.
@@ -1737,7 +1597,6 @@ static void stereo_read_settings(void)
     wchar_t v[64];
     int fixed = 0;
     float sep = FIXED_SEP_DEFAULT, size = FIXED_SIZE_DEFAULT;
-    float weapon = stereo_float(stereo.ini, L"Stereo", L"WeaponDistance", FIXED_WEAPON_DEFAULT, 0.09f, 1000.0f);
     // Mod Settings' file has nothing of ours until the first Apply, and the page shows these same defaults till then.
     int applied = stereo.modIni[0] && GetPrivateProfileStringW(MOD_SETTINGS_SECTION, L"Fixed", L"", v, 64, stereo.modIni);
     if (applied) {
@@ -1748,12 +1607,10 @@ static void stereo_read_settings(void)
     float conv = stereo_distance(size);
     stereo.sep = sep;
     stereo.conv = conv;
-    stereo.weaponDistance = weapon;
     stereo.fixed = fixed;
     output_reread(stereo.modIni);
-    plugin_log(1, "fixed: settings read: Fixed = %s, eye gap %.1f mm, display size %.0f: distance %.2f m%s, "
-                  "WeaponDistance = %.2f m",
-               fixed ? "on" : "off", 1000.0f * sep, size, conv, applied ? "" : " (nothing applied on the page yet)", weapon);
+    plugin_log(1, "fixed: settings read: Fixed = %s, eye gap %.1f mm, display size %.0f: distance %.2f m%s",
+               fixed ? "on" : "off", 1000.0f * sep, size, conv, applied ? "" : " (nothing applied on the page yet)");
 }
 
 // Whether the file's time isn't the one noted in *seen, which then becomes its time. A missing file has time 0.
@@ -1767,15 +1624,13 @@ static int stereo_file_changed(const wchar_t *path, FILETIME *seen)
     return 1;
 }
 
-// Reads the settings again if either file changed.
+// Reads the settings again if Mod Settings' file changed.
 static void stereo_reload(void)
 {
-    int changed = stereo_file_changed(stereo.ini, &stereo.iniTime);
-    changed |= stereo_file_changed(stereo.modIni, &stereo.modIniTime);
-    if (changed) stereo_read_settings();
+    if (stereo_file_changed(stereo.modIni, &stereo.modIniTime)) stereo_read_settings();
 }
 
-// Reads the settings again if a file changed, at most once a second, from ink's layer tick (which runs in menus too).
+// Reads the settings again if Mod Settings' file changed, at most once a second, from ink's layer tick (which runs in menus too).
 // Shares stereo.busy with stereo_tick, so the two never read at once.
 static void settings_tick(void)
 {
@@ -1790,38 +1645,82 @@ static void settings_tick(void)
 
 void stereo_settings_load(const wchar_t *installDir)
 {
-    stereo.ini[0] = 0;
-    if (_snwprintf(stereo.ini, MAX_PATH, L"%ls\\Braindance3D-Settings.ini", installDir) < 0) stereo.ini[0] = 0;
-    stereo.ini[MAX_PATH - 1] = 0;
     if (_snwprintf(stereo.modIni, MAX_PATH, L"%ls" MOD_SETTINGS_FROM_MOD_DIR, installDir) < 0)
         stereo.modIni[0] = 0;
     stereo.modIni[MAX_PATH - 1] = 0;
-    stereo_file_changed(stereo.ini, &stereo.iniTime);
     stereo_file_changed(stereo.modIni, &stereo.modIniTime);
-    stereo_read_settings(); // even with neither file there: the defaults
+    stereo_read_settings(); // even without the file: the defaults
 }
 
-// Fixed values are in use: [Stereo] Fixed on, and the thunks hooked. In side by side and on a 3D monitor alike: the
-// thunks are read by the camera build, before the eyes are drawn (and on a monitor, woven).
+// Fixed values are in use: Fixed 3D on, and the getters hooked. In side by side and on a 3D monitor alike: the
+// getters are read by the view producer, before the eyes are drawn (and on a monitor, woven).
 static int stereo_active(void) { return stereo.fixed && stereo.convOrig; }
 
-// The Odyssey object, or NULL. (While the game's in the thunks, it's there: the thunks read it the same way.)
+// The Odyssey object, or NULL. (While the game's in the getters, it's there: the getters read it the same way.)
 static const uint8_t *stereo_object(void)
 {
     const uint8_t *renderer = *stereo.renderer;
     return renderer ? *(const uint8_t *const *)(renderer + RENDERER_ODYSSEY) : NULL;
 }
 
-// The game's fade while aiming, 1 (none) to 0. With Weapon Depth at 0 the weapon's fields can't show it, nor if their
-// check failed: then only "the game's separation is 0" counts.
+// The game's fade while aiming, 1 (none) to 0. In 2.51 the stereo update takes the separation's target to 0 while the
+// aim flag is set, and the separation follows it there and back with the game's own smoothing; there's no fade factor
+// to read. So from the moment aiming begins the fade is the game's separation over what it was just before, until it's
+// back. If it isn't back FADE_BACK_MS after aiming ended (the game's target may have moved meanwhile), the fade ramps
+// on to 1 over FADE_RAMP_MS instead of jumping. Called every frame by the separation hook, Fixed 3D on or off, so
+// "just before" is known when Fixed 3D is turned on while aiming. If the aim flag's check failed, only "the game's
+// separation is 0" counts.
 static float stereo_fade(void)
 {
     const uint8_t *od = stereo_object();
     if (!od) return 1.0f;
-    float base = stereo.fadeChecked ? *(const volatile float *)(od + OD_WEAPON_BASE) : 0.0f;
-    if (base <= 0.0f) return *(const volatile float *)(od + OD_SEP) > 0.0f ? 1.0f : 0.0f;
-    float x = *(const volatile float *)(od + OD_WEAPON_SEP) / base;
-    return !(x > 0.0f) ? 0.0f : x > 1.0f ? 1.0f : x; // not a number counts as 0
+    float sep = *(const volatile float *)(od + OD_SEP);
+    if (!stereo.fadeChecked) return sep > 0.0f ? 1.0f : 0.0f;
+    int aim = *(const volatile uint8_t *)(od + OD_AIM) != 0;
+    DWORD now = GetTickCount();
+    if (!stereo.fading) {
+        if (!aim) {
+            stereo.lastSep = sep;
+            return 1.0f;
+        }
+        stereo.fadeFrom = stereo.lastSep;
+        stereo.rampStart = 0;
+        stereo.aimEnded = 0;
+        stereo.fading = 1; // from several threads: at worst a frame's fade read twice, harmless
+    }
+    float from = stereo.fadeFrom;
+    float x = from > 0.0f ? sep / from : aim ? 0.0f : 1.0f;
+    x = !(x > 0.0f) ? 0.0f : x > 1.0f ? 1.0f : x; // not a number counts as 0
+    DWORD rampStart = stereo.rampStart;
+    float ramp = 0.0f;
+    if (rampStart) {
+        float t = (float)(now - rampStart) / (float)FADE_RAMP_MS;
+        ramp = t >= 1.0f ? 1.0f : stereo.rampFrom + (1.0f - stereo.rampFrom) * t;
+    }
+    if (aim) {
+        stereo.aimEnded = 0;
+        if (rampStart) { // aiming again while the end ramps: go on from where the ramp is
+            stereo.rampStart = 0;
+            if (ramp > x && sep > 0.0f) {
+                stereo.fadeFrom = sep / ramp;
+                x = ramp;
+            }
+        }
+        return x;
+    }
+    if (!stereo.aimEnded) stereo.aimEnded = now ? now : 1;
+    if (!rampStart && x < 0.99f && now - stereo.aimEnded >= FADE_BACK_MS) {
+        stereo.rampFrom = x;
+        stereo.rampStart = now ? now : 1;
+        return x;
+    }
+    if (x >= 0.99f || ramp >= 1.0f) {
+        stereo.fading = 0;
+        stereo.rampStart = 0;
+        stereo.lastSep = sep;
+        return 1.0f;
+    }
+    return x > ramp ? x : ramp;
 }
 
 // The game's Depth setting through its curve: 1 at Immersive, 0 to 2 (1 if the object's fields can't be trusted).
@@ -1842,40 +1741,19 @@ static float stereo_weapon_depth(void)
 {
     const uint8_t *od = stereo_object();
     if (!od || !stereo.fadeChecked) return 1.0f;
-    float depth = *(const volatile float *)(od + OD_WEAPON_BASE) / WEAPON_DEPTH_METRES;
+    float depth = *(const volatile float *)(od + OD_WEAPON_DEPTH);
     return !(depth > 0.0f) ? 0.0f : depth > 1.0f ? 1.0f : depth; // not a number counts as 0
 }
 
-// The weapon's separation in fixed mode, scaled by the Weapon Depth slider. Flat (ray tracing, stereo_active only): its
-// eye cameras stay at the centre, so the separation only slides the two pictures. A slide of sep * (1 - conv / distance)
-// is the parallax of something at that distance, in front of the screen for the negative values it gives. (The game's
-// only use of the sign is the cull camera's pull-back, which has a small positive floor.)
+// The weapon's separation in fixed mode, scaled by the Weapon Depth slider: the gap between its eye cameras, which the
+// plane rebuild places half of it left and right of the centre. Flat (ray tracing in side by side): 0, both at the
+// centre, so the weapon sits at the screen.
 static float stereo_weapon_sep(int flat)
 {
-    float sep = stereo_separation() * stereo_weapon_depth(), conv = stereo.conv;
-    return flat ? sep * (1.0f - conv / stereo.weaponDistance) : sep * FIXED_REAL_WEAPON;
+    return flat ? 0.0f : stereo_separation() * stereo_weapon_depth() * FIXED_REAL_WEAPON;
 }
 
-// The weapon's convergence is a config var the camera build reads each frame: ours while fixed, the game's again after.
-static void stereo_weapon_conv(int active)
-{
-    if (!stereo.weaponConvVar) return;
-    volatile float *value = (volatile float *)(stereo.weaponConvVar + VAR_VALUE);
-    if (active) {
-        if (!stereo.weaponConvWritten) {
-            stereo.weaponConvGame = *value;
-            stereo.weaponConvWritten = 1;
-            plugin_log(1, "fixed: WeaponConvergenceDistance %.2f m from now follows the distance", stereo.weaponConvGame);
-        }
-        *value = stereo.conv;
-    } else if (stereo.weaponConvWritten) {
-        *value = stereo.weaponConvGame;
-        stereo.weaponConvWritten = 0;
-        plugin_log(1, "fixed: WeaponConvergenceDistance back at the game's %.2f m", stereo.weaponConvGame);
-    }
-}
-
-// On-screen parallax at depth z as a fraction of the image width, the game's own expression (0x142285E8B):
+// On-screen parallax at depth z as a fraction of the image width, the game's own expression (2.5: 0x142285E8B):
 // sep * (1 - conv / z) / (2 * conv * tan(hfov / 2)). Positive behind the screen, negative in front. 0 if unknown.
 static float stereo_parallax(float sep, float conv, float tan2, float z)
 {
@@ -1883,7 +1761,7 @@ static float stereo_parallax(float sep, float conv, float tan2, float z)
     return width > 0.0f && z > 0.0f ? sep * (1.0f - conv / z) / width : 0.0f;
 }
 
-// Once a second: picks up settings changes, keeps the weapon's convergence and logs (level 2) the game's stereo state
+// Once a second: picks up settings changes and logs (level 2) the game's stereo state
 // and what the hooks return. Reads floats without the object's lock: at worst a line mixes two frames.
 static void stereo_tick(float gameSep)
 {
@@ -1900,7 +1778,6 @@ static void stereo_tick(float gameSep)
         plugin_log(1, active ? "fixed: on: the world's eye separation and convergence are the fixed values"
                              : "fixed: off: the game's own stereo");
     }
-    stereo_weapon_conv(active);
     const uint8_t *renderer = *stereo.renderer;
     const uint8_t *od = renderer ? *(const uint8_t *const *)(renderer + RENDERER_ODYSSEY) : NULL;
     if (!readable(od, OD_SIZE)) {
@@ -1913,22 +1790,21 @@ static void stereo_tick(float gameSep)
     float conv = OD_FLOAT(OD_CONV), nearZ = OD_FLOAT(OD_NEAR), farZ = OD_FLOAT(OD_FAR), tan2 = bd3d_stereo_tan;
     float farParallax = stereo_parallax(gameSep, conv, tan2, farZ), nearParallax = stereo_parallax(gameSep, conv, tan2, nearZ);
     plugin_log(2, "fixed: game sep %.1f mm (target %.1f) conv %.2f m (target %.2f) near %.2f far %.2f s %.2f valid %d "
-                  "far pixels %u | parallax near %.2f%% far %.2f%% | weapon %.1f of %.1f mm aim %d | tan %.4f hfov "
+                  "far pixels %u | parallax near %.2f%% far %.2f%% | Weapon Depth %.2f aim %d | tan %.4f hfov "
                   "%.1f | %ld reads",
                1000.0f * gameSep, 1000.0f * OD_FLOAT(OD_SEP_TARGET), conv, OD_FLOAT(OD_CONV_TARGET), nearZ, farZ,
                OD_FLOAT(OD_DEPTH), od[OD_VALID], (unsigned)*(const volatile uint32_t *)(od + OD_FAR_PIXELS),
-               100.0f * nearParallax, 100.0f * farParallax, 1000.0f * OD_FLOAT(OD_WEAPON_SEP),
-               1000.0f * OD_FLOAT(OD_WEAPON_BASE), od[OD_AIM], tan2, 2.0 * atan(tan2) * 57.29578, (long)calls);
+               100.0f * nearParallax, 100.0f * farParallax, OD_FLOAT(OD_WEAPON_DEPTH), od[OD_AIM], tan2,
+               2.0 * atan(tan2) * 57.29578, (long)calls);
 #undef OD_FLOAT
     if (active) {
         float sep = stereo_separation(), fixedConv = stereo.conv, fixedWidth = 2.0f * fixedConv * tan2;
         plugin_log(2, "fixed: returning sep %.1f mm conv %.2f m | parallax near %.2f%% far %.2f%% infinity %.2f%% | image "
-                      "%.2f m wide at that distance | Weapon Depth %.2f, flat weapon toward %.2f m gets sep %.1f mm",
+                      "%.2f m wide at that distance | Weapon Depth %.2f: weapon sep %.1f mm",
                    1000.0f * sep, fixedConv,
                    100.0f * stereo_parallax(sep, fixedConv, tan2, nearZ), 100.0f * stereo_parallax(sep, fixedConv, tan2, farZ),
                    fixedWidth > 0.0f ? 100.0f * sep / fixedWidth : 0.0f, fixedWidth, stereo_weapon_depth(),
-                   stereo.weaponDistance,
-                   1000.0f * stereo_weapon_sep(1));
+                   1000.0f * stereo_weapon_sep(0));
     }
     stereo.busy = 0;
     SetLastError(err);
@@ -1974,7 +1850,9 @@ HOOK float hook_camera_sep(void *renderer)
     float sep = stereo.sepOrig(renderer);
     stereo_hotkey();
     stereo_tick(sep);
-    return stereo_active() ? stereo_separation() : sep;
+    if (stereo_active()) return stereo_separation();
+    stereo_fade(); // the fade follows the game's separation also while Fixed 3D is off
+    return sep;
 }
 
 HOOK float hook_camera_conv(void *renderer)
@@ -1985,16 +1863,12 @@ HOOK float hook_camera_conv(void *renderer)
 
 REGISTER_KEEPING_THUNK(bd3d_thunk_o3d_changed, hook_o3d_changed);
 REGISTER_KEEPING_THUNK(bd3d_thunk_set_fg, hook_set_fg);
-REGISTER_KEEPING_THUNK(bd3d_thunk_dlssg_enabled, hook_dlssg_enabled);
 REGISTER_KEEPING_THUNK(bd3d_thunk_flag_compute, hook_flag_compute);
 void bd3d_thunk_o3d_changed(uint8_t *event);
 uint8_t bd3d_thunk_set_fg(int32_t index, uint8_t mode);
-uint8_t bd3d_thunk_dlssg_enabled(uint8_t *sl);
 uint64_t *bd3d_thunk_flag_compute(uint8_t *renderer, uint64_t *flags, void *frame, void *settings);
-REGISTER_KEEPING_THUNK(bd3d_thunk_plane_override, hook_plane_override);
-int64_t bd3d_thunk_plane_override(float *override, uint8_t *camera);
 REGISTER_KEEPING_FLOAT_THUNK(bd3d_thunk_weapon_sep, hook_weapon_sep);
-float bd3d_thunk_weapon_sep(void *settings);
+float bd3d_thunk_weapon_sep(void *renderer);
 REGISTER_KEEPING_THUNK(bd3d_thunk_camera_build, hook_camera_build);
 int64_t bd3d_thunk_camera_build(uint8_t *camera);
 REGISTER_KEEPING_THUNK(bd3d_thunk_layer_tick, hook_layer_tick);
@@ -2003,20 +1877,20 @@ REGISTER_KEEPING_THUNK(bd3d_thunk_layer_resize, hook_layer_resize);
 int64_t bd3d_thunk_layer_resize(uint8_t *layer, int32_t width, int32_t height);
 REGISTER_KEEPING_THUNK(bd3d_thunk_layer_target, hook_layer_target);
 int64_t bd3d_thunk_layer_target(uint8_t *layer, int32_t width, int32_t height, void *target);
-REGISTER_KEEPING_THUNK(bd3d_thunk_cb_upload, hook_cb_upload);
-void bd3d_thunk_cb_upload(uint32_t slot, uint32_t size, const void *data);
+REGISTER_KEEPING_CALLER_THUNK(bd3d_thunk_cb_map, hook_cb_map);
+void *bd3d_thunk_cb_map(void *buffer, uintptr_t unused, uint32_t offset, uint32_t size);
 REGISTER_KEEPING_FLOAT_THUNK(bd3d_thunk_camera_sep, hook_camera_sep);
 float bd3d_thunk_camera_sep(void *renderer);
 REGISTER_KEEPING_FLOAT_THUNK(bd3d_thunk_camera_conv, hook_camera_conv);
 float bd3d_thunk_camera_conv(void *renderer);
 
-// On entry to the stereo update: notes its tan(hfov / 2) argument (on the stack, 0x38 above the return address)
+// On entry to the stereo update: notes its tan(hfov / 2) argument (on the stack, 0x40 above the return address)
 // and goes on to the original. No C and no other register touched: the update's caller is the kind of code
 // REGISTER_KEEPING_THUNK is for, and that thunk can't pass stack arguments on.
 __asm__(".text\n.p2align 4\n.globl bd3d_stub_stereo_update\n"
         ".def bd3d_stub_stereo_update; .scl 2; .type 32; .endef\n"
         "bd3d_stub_stereo_update:\n"
-        "push %rax\nmov 0x40(%rsp), %eax\nmov %eax, bd3d_stereo_tan(%rip)\npop %rax\n"
+        "push %rax\nmov 0x48(%rsp), %eax\nmov %eax, bd3d_stereo_tan(%rip)\npop %rax\n"
         "jmp *bd3d_stereo_update_orig(%rip)\n");
 void bd3d_stub_stereo_update(void);
 
@@ -2029,7 +1903,7 @@ static int fail(const char *what)
     return 0;
 }
 
-enum { T_SET_FG, T_O3D, T_DLSSG, T_FLAG_COMPUTE, T_COUNT }; // in attach order
+enum { T_SET_FG, T_O3D, T_FLAG_COMPUTE, T_COUNT }; // in attach order
 
 // The 3D Mode handler and its SetFrameGeneration call: enough to see which way 3D Mode is set (for the menu squeeze).
 static int check_handler(ResolveFn resolve, uint8_t **t)
@@ -2037,7 +1911,7 @@ static int check_handler(ResolveFn resolve, uint8_t **t)
     uint8_t *o3d = t[T_O3D] = (uint8_t *)resolve(HASH_O3D_CHANGED);
     uint8_t *setFg = t[T_SET_FG] = (uint8_t *)resolve(HASH_SET_FG);
     plugin_log(1, "framegen: resolved 3D Mode handler %p, SetFrameGeneration %p", (void *)o3d, (void *)setFg);
-    if (!in_exe((uintptr_t)o3d, O3D_SIZE) || !in_exe((uintptr_t)setFg, 64))
+    if (!in_exe((uintptr_t)o3d, O3D_SIZE) || !in_exe((uintptr_t)setFg, SET_FG_SIZE))
         return fail("3D Mode handler or SetFrameGeneration didn't resolve into the game exe");
     if (aob_find_unique(o3d, O3D_SIZE, AOB_O3D) != 0) return fail("3D Mode handler: start doesn't match");
     long off = aob_find_unique(o3d, O3D_SIZE, AOB_O3D_FG_OFF);
@@ -2058,7 +1932,7 @@ typedef struct {
 // SetFrameGeneration's start, and its settings lookup (into l) pointing into the exe.
 static int check_settings_lookup(const uint8_t *setFg, SettingsLookup *l)
 {
-    if (aob_find_unique(setFg, 64, AOB_SET_FG) != 0) return fail("SetFrameGeneration: start doesn't match");
+    if (aob_find_unique(setFg, SET_FG_SIZE, AOB_SET_FG) != 0) return fail("SetFrameGeneration: start doesn't match");
     l->root = call_target(setFg + SET_FG_ROOT);
     l->group = call_target(setFg + SET_FG_GROUP);
     l->var = call_target(setFg + SET_FG_VAR);
@@ -2069,55 +1943,47 @@ static int check_settings_lookup(const uint8_t *setFg, SettingsLookup *l)
     return 1;
 }
 
-// FlagCompute's start, its DLSS-G check (the only call to dlssg in it) and the stereo clear of feature 88 after it.
-static int check_flag_compute(const uint8_t *flagCompute, const uint8_t *dlssg)
+// FlagCompute's start, its DLSS-G check and the stereo clear of feature 88 after it. Notes the clear's jnz.
+static int check_flag_compute(const uint8_t *flagCompute)
 {
     if (aob_find_unique(flagCompute, FLAG_COMPUTE_SIZE, AOB_FLAG_COMPUTE) != 0) return fail("FlagCompute: start doesn't match");
     long off = aob_find_unique(flagCompute, FLAG_COMPUTE_SIZE, AOB_FLAG_DLSSG);
     if (off < 0) return fail("FlagCompute: the DLSS-G check isn't there");
-    if (call_target(flagCompute + off + FLAG_DLSSG_CALL) != (uintptr_t)dlssg)
-        return fail("FlagCompute: the DLSS-G check doesn't call IsDlssgEnabled");
-    if (count_calls(flagCompute, FLAG_COMPUTE_SIZE, (uintptr_t)dlssg) != 1)
-        return fail("FlagCompute: IsDlssgEnabled is called somewhere else in it too");
     long clear = aob_find_unique(flagCompute, FLAG_COMPUTE_SIZE, AOB_FLAG_CLEAR);
     if (clear < 0) return fail("FlagCompute: the stereo clear of feature 88 isn't there");
     if (clear < off) return fail("FlagCompute: the stereo clear comes before the DLSS-G check");
+    fg.clearJumps[0] = (uint8_t *)flagCompute + clear + CLEAR_JNZ;
     plugin_log(2, "framegen: FlagCompute checked (DLSS-G check at +0x%lX, stereo clear at +0x%lX)", off, clear);
     return 1;
 }
 
-// The FSR part of FlagCompute (already checked by check_flag_compute): the IsFsrFgEnabled call between the DLSS-G check
-// and the clear of 88, the only call to it there, and the clear of 89 after the one of 88. Returns IsFsrFgEnabled, or
-// NULL (logged) if something doesn't match: then only FSR3 and FSR4 keep the game's rule.
-static FsrFgEnabledFn check_fsr(const uint8_t *flagCompute)
+// The FSR part of FlagCompute (already checked by check_flag_compute): its check between the DLSS-G check and the
+// clear of 88, and the clear of 89 right after the one of 88. Returns 1 and notes the clear's jnz, or 0 (logged) if
+// something doesn't match: then only FSR3 and FSR4 keep the game's rule.
+static int check_fsr(const uint8_t *flagCompute)
 {
     long dlssg = aob_find_unique(flagCompute, FLAG_COMPUTE_SIZE, AOB_FLAG_DLSSG);
     long clear = aob_find_unique(flagCompute, FLAG_COMPUTE_SIZE, AOB_FLAG_CLEAR);
     long off = aob_find_unique(flagCompute, FLAG_COMPUTE_SIZE, AOB_FLAG_FSR);
     long clearFsr = aob_find_unique(flagCompute, FLAG_COMPUTE_SIZE, AOB_FLAG_CLEAR_FSR);
     const char *why = NULL;
-    uintptr_t fsr = 0;
     if (off < 0) why = "the FSR frame generation check isn't there";
     else if (off < dlssg || off > clear) why = "the FSR frame generation check isn't between the DLSS-G check and the clear";
-    else if (!in_exe(fsr = call_target(flagCompute + off + FLAG_FSR_CALL), FSR_ENABLED_SIZE) ||
-             aob_find_unique((const uint8_t *)fsr, FSR_ENABLED_SIZE, AOB_FSR_ENABLED) != 0)
-        why = "the FSR frame generation check doesn't call IsFsrFgEnabled";
-    else if (count_calls(flagCompute, FLAG_COMPUTE_SIZE, fsr) != 1) why = "IsFsrFgEnabled is called somewhere else in it too";
     else if (clearFsr < 0) why = "the stereo clear of feature 89 isn't there";
-    else if (clearFsr < clear) why = "the stereo clear of feature 89 isn't after the one of 88";
+    else if (clearFsr != clear + aob_len(AOB_FLAG_CLEAR)) why = "the stereo clear of feature 89 isn't right after the one of 88";
     if (why) {
         fail(why);
         plugin_log(1, "framegen: FSR frame generation stays off in 3D Mode (DLSS isn't affected)");
-        return NULL;
+        return 0;
     }
-    plugin_log(2, "framegen: FSR checked (IsFsrFgEnabled %p, its call at +0x%lX, stereo clear at +0x%lX)", (void *)fsr,
-               off + FLAG_FSR_CALL, clearFsr);
-    return (FsrFgEnabledFn)fsr;
+    fg.clearJumps[1] = (uint8_t *)flagCompute + clearFsr + CLEAR_FSR_JNZ;
+    plugin_log(2, "framegen: FSR checked (its check at +0x%lX, stereo clear at +0x%lX)", off, clearFsr);
+    return 1;
 }
 
 // The XeSS part of FlagCompute (already checked by check_flag_compute): the read of the XeSS flag between the DLSS-G
-// check and the clear of 88, and the clear of 75 after the one of 88. Returns 1, or 0 (logged) if something doesn't
-// match: then only XeSS keeps the game's rule.
+// check and the clear of 88, and the clear of 75 after the one of 88. Returns 1 and notes the clear's jnz, or 0 (logged)
+// if something doesn't match: then only XeSS keeps the game's rule.
 static int check_xess(const uint8_t *flagCompute)
 {
     long dlssg = aob_find_unique(flagCompute, FLAG_COMPUTE_SIZE, AOB_FLAG_DLSSG);
@@ -2134,6 +2000,7 @@ static int check_xess(const uint8_t *flagCompute)
         plugin_log(1, "framegen: XeSS frame generation stays off in 3D Mode (DLSS and FSR aren't affected)");
         return 0;
     }
+    fg.clearJumps[2] = (uint8_t *)flagCompute + clearXess + CLEAR_JNZ;
     plugin_log(2, "framegen: XeSS checked (its check at +0x%lX, stereo clear at +0x%lX)", off, clearXess);
     return 1;
 }
@@ -2160,25 +2027,31 @@ static void check_effects(const uint8_t *o3d, const uint8_t *setFg)
     long off = aob_find_unique(o3d, O3D_SIZE, AOB_O3D_EFFECTS_OFF);
     long set = in_exe((uintptr_t)setFg, SET_FG_SIZE) ? aob_find_unique(setFg, SET_FG_SIZE, AOB_SET_FG_SET) : -1;
     const char *why = NULL;
-    uintptr_t boolVar = 0, boolSet = 0, listSet = 0, slots[4] = { 0 };
+    uintptr_t boolFind = 0, boolSet = 0, listSet = 0, slots[4] = { 0 };
     if (vars < 0) why = "the 3D Mode handler: the settings it turns off aren't looked up where expected";
     else if (off < 0) why = "the 3D Mode handler: its own effects off isn't there";
     else if (off < vars) why = "the 3D Mode handler: its effects off comes before the lookup";
     else if (set < 0) why = "SetFrameGeneration: the list setter call isn't there";
+    else if (!fg.root || !fg.group) why = "SetFrameGeneration's settings lookup wasn't found";
     else {
         const uint8_t *v = o3d + vars, *o = o3d + off;
-        boolVar = call_target(v + EFFECT_VARS_CALL1);
+        boolFind = call_target(v + EFFECT_VARS_FIND1);
         boolSet = call_target(o + EFFECTS_OFF_SET1);
         listSet = call_target(setFg + set + aob_len(AOB_SET_FG_SET) - 1);
         slots[0] = rip_operand(v + EFFECT_VARS_NAME1);
         slots[1] = rip_operand(v + EFFECT_VARS_GROUP1);
         slots[2] = rip_operand(v + EFFECT_VARS_NAME2);
         slots[3] = rip_operand(v + EFFECT_VARS_GROUP2);
-        if (call_target(v + aob_len(AOB_O3D_EFFECT_VARS) - 1) != boolVar)
+        if (call_target(v + EFFECT_VARS_FIND2) != boolFind)
             why = "the 3D Mode handler: its two settings aren't looked up the same way";
+        else if (call_target(v + EFFECT_VARS_ROOT1) != (uintptr_t)fg.root ||
+                 call_target(v + EFFECT_VARS_ROOT2) != (uintptr_t)fg.root ||
+                 call_target(v + EFFECT_VARS_GROUP_CALL1) != (uintptr_t)fg.group ||
+                 call_target(v + EFFECT_VARS_GROUP_CALL2) != (uintptr_t)fg.group)
+            why = "the 3D Mode handler: its settings' groups aren't found the way SetFrameGeneration finds its own";
         else if (call_target(o + aob_len(AOB_O3D_EFFECTS_OFF) - 1) != boolSet)
             why = "the 3D Mode handler: its two settings aren't turned off the same way";
-        else if (!in_exe(boolVar, 16) || !in_exe(boolSet, 16) || !in_exe(listSet, 16))
+        else if (!in_exe(boolFind, 16) || !in_exe(boolSet, 16) || !in_exe(listSet, 16))
             why = "the settings lookup or setters point outside the exe";
         else
             for (int i = 0; i < 4 && !why; i++)
@@ -2190,7 +2063,7 @@ static void check_effects(const uint8_t *o3d, const uint8_t *setFg)
                       "Film Grain)");
         return;
     }
-    fg.boolVar = (BoolVarFn)boolVar;
+    fg.boolFind = (FindFn)boolFind;
     fg.boolSet = (BoolSetFn)boolSet;
     fg.listSet = (ListSetFn)listSet;
     fg.gameOff[0] = (const uint64_t *)slots[0];
@@ -2205,24 +2078,20 @@ static int check_framegen(ResolveFn resolve, uint8_t **t)
 {
     uint8_t *o3d = t[T_O3D], *setFg = t[T_SET_FG];
     uint8_t *flagCompute = t[T_FLAG_COMPUTE] = (uint8_t *)resolve(HASH_FLAG_COMPUTE);
-    uint8_t *dlssg = t[T_DLSSG] = (uint8_t *)resolve(HASH_DLSSG_ENABLED);
     uint8_t *sbs = (uint8_t *)resolve(HASH_VAR_SBSDEBUG);
-    plugin_log(1, "framegen: resolved FlagCompute %p, IsDlssgEnabled %p, SBSDebug var %p", (void *)flagCompute,
-               (void *)dlssg, (void *)sbs);
-    if (!in_exe((uintptr_t)flagCompute, FLAG_COMPUTE_SIZE) || !in_exe((uintptr_t)dlssg, 16) ||
-        !in_exe((uintptr_t)sbs, VAR_VALUE + 1))
-        return fail("FlagCompute, IsDlssgEnabled or the SBSDebug var didn't resolve into the game exe");
+    plugin_log(1, "framegen: resolved FlagCompute %p, SBSDebug var %p", (void *)flagCompute, (void *)sbs);
+    if (!in_exe((uintptr_t)flagCompute, FLAG_COMPUTE_SIZE) || !in_exe((uintptr_t)sbs, VAR_VALUE + 1))
+        return fail("FlagCompute or the SBSDebug var didn't resolve into the game exe");
     if (aob_find_unique(o3d, O3D_SIZE, AOB_O3D_GREY) < 0) return fail("3D Mode handler: the greyed flag isn't set where expected");
     SettingsLookup l = { 0 };
-    if (!check_settings_lookup(setFg, &l) || !check_flag_compute(flagCompute, dlssg) || !check_sbs_var(sbs)) return 0;
-    if ((fg.tls = TlsAlloc()) == TLS_OUT_OF_INDEXES) return fail("no thread-local storage slot left");
+    if (!check_settings_lookup(setFg, &l) || !check_flag_compute(flagCompute) || !check_sbs_var(sbs)) return 0;
     fg.root = (RootFn)l.root;
     fg.group = (FindFn)l.group;
     fg.var = (FindFn)l.var;
     fg.presetsName = (const uint64_t *)l.presets;
     fg.fgName = (const uint64_t *)l.name;
     fg.sbsVar = sbs;
-    fg.fsrEnabled = check_fsr(flagCompute);
+    fg.fsr = check_fsr(flagCompute);
     fg.xess = check_xess(flagCompute);
     check_effects(o3d, setFg);
     return 1;
@@ -2231,11 +2100,10 @@ static int check_framegen(ResolveFn resolve, uint8_t **t)
 // Attaches hooks first to last; on a failure detaches the ones attached and returns 0.
 static int attach_range(void *pluginHandle, R4eHooking *h, uint8_t **t, int first, int last)
 {
-    static const char *const names[T_COUNT] = { "SetFrameGeneration", "the 3D Mode handler", "IsDlssgEnabled", "FlagCompute" };
+    static const char *const names[T_COUNT] = { "SetFrameGeneration", "the 3D Mode handler", "FlagCompute" };
     void *const detours[T_COUNT] = { (void *)bd3d_thunk_set_fg, (void *)bd3d_thunk_o3d_changed,
-                                     (void *)bd3d_thunk_dlssg_enabled, (void *)bd3d_thunk_flag_compute };
-    void **const origs[T_COUNT] = { (void **)&fg.setFgOrig, (void **)&fg.o3dOrig, (void **)&fg.dlssgOrig,
-                                    (void **)&fg.flagOrig };
+                                     (void *)bd3d_thunk_flag_compute };
+    void **const origs[T_COUNT] = { (void **)&fg.setFgOrig, (void **)&fg.o3dOrig, (void **)&fg.flagOrig };
     for (int i = first; i <= last; i++) {
         if (h->Attach(pluginHandle, t[i], detours[i], origs[i])) continue;
         plugin_log(1, "framegen: couldn't hook %s", names[i]);
@@ -2260,7 +2128,7 @@ static int attach_hooks(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
         if (output.monitor) plugin_log(1, "output: without the 3D Mode handler hook SBSDebug stays on: side by side");
         return 0;
     }
-    if (!framegenOk || !attach_range(pluginHandle, h, t, T_DLSSG, T_FLAG_COMPUTE)) {
+    if (!framegenOk || !attach_range(pluginHandle, h, t, T_FLAG_COMPUTE, T_FLAG_COMPUTE)) {
         plugin_log(1, "framegen: only the 3D Mode handler is hooked (the menu squeeze follows it); frame generation "
                       "stays off in 3D Mode, as in the game");
         return 0;
@@ -2268,106 +2136,54 @@ static int attach_hooks(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
     fg.framegen = 1;
     plugin_log(1, "framegen: hooks attached; %s frame generation stays available in 3D Mode while [Odyssey3D] "
                   "SBSDebug is on (checked on every call: the engine ini sets it after this)",
-               fg.fsrEnabled ? (fg.xess ? "DLSS, FSR and XeSS" : "DLSS and FSR") : (fg.xess ? "DLSS and XeSS" : "DLSS"));
+               fg.fsr ? (fg.xess ? "DLSS, FSR and XeSS" : "DLSS and FSR") : (fg.xess ? "DLSS and XeSS" : "DLSS"));
     return 1;
 }
 
-// The plane override and its rebuild: the override's start and its rebuild call going to the rebuild (whose hash
-// resolves to the same place, called once); in the rebuild, the eye cameras at +0x3D0 / +0x3D8 given the centre's
-// position at +0x0 and +0x280, the camera build after it (whose address the hook calls), and the loop to the eye
-// cameras on flag bit 0 of +0x399. Also the SBSDebug var. Returns the plane override, or NULL (logged): then the
-// weapon keeps the game's flat look.
-static uint8_t *check_gun(ResolveFn resolve)
+// A renderer getter: its pattern at the start, and its first mov reading the renderer global. 0 if it doesn't match.
+static int check_getter(const uint8_t *getter, size_t size, const char *aob, uintptr_t renderer)
 {
-    uint8_t *override = (uint8_t *)resolve(HASH_PLANE_OVERRIDE);
-    uint8_t *rebuild = (uint8_t *)resolve(HASH_PLANE_REBUILD);
-    uint8_t *sbs = (uint8_t *)resolve(HASH_VAR_SBSDEBUG);
-    plugin_log(1, "gun: resolved the plane override %p, the plane rebuild %p", (void *)override, (void *)rebuild);
-    const char *why = NULL;
-    long call = -1, eyes = -1, build = -1;
-    uintptr_t buildFn = 0;
-    if (!in_exe((uintptr_t)override, PLANE_OVERRIDE_SIZE) || !in_exe((uintptr_t)rebuild, PLANE_REBUILD_SIZE) ||
-        !in_exe((uintptr_t)sbs, VAR_VALUE + 1))
-        why = "the plane override, the plane rebuild or the SBSDebug var didn't resolve into the game exe";
-    else if (aob_find_unique(override, PLANE_OVERRIDE_SIZE, AOB_PLANE_OVERRIDE) != 0)
-        why = "the plane override: start doesn't match";
-    else if ((call = aob_find_unique(override, PLANE_OVERRIDE_SIZE, AOB_OVERRIDE_REBUILD)) < 0)
-        why = "the plane override: the rebuild call isn't there";
-    else if (call_target(override + call + aob_len(AOB_OVERRIDE_REBUILD) - 1) != (uintptr_t)rebuild)
-        why = "the plane override: the rebuild call doesn't go to the plane rebuild";
-    else if (count_calls(override, PLANE_OVERRIDE_SIZE, (uintptr_t)rebuild) != 1)
-        why = "the plane override calls the plane rebuild somewhere else too";
-    else if (aob_find_unique(rebuild, PLANE_REBUILD_SIZE, AOB_PLANE_REBUILD) != 0)
-        why = "the plane rebuild: start doesn't match";
-    else if ((eyes = aob_find_unique(rebuild, PLANE_REBUILD_SIZE, AOB_REBUILD_EYES)) < 0)
-        why = "the plane rebuild: the eye cameras aren't given the position where expected";
-    else if (call_target(rebuild + eyes + REBUILD_EYES_CALL) != (uintptr_t)rebuild)
-        why = "the plane rebuild: the left eye camera isn't rebuilt by the rebuild";
-    else if ((build = aob_find_unique(rebuild, PLANE_REBUILD_SIZE, AOB_REBUILD_BUILD)) < 0)
-        why = "the plane rebuild: the camera build after the position isn't there";
-    else if (!in_exe(buildFn = call_target(rebuild + build + aob_len(AOB_REBUILD_BUILD) - 1), 16))
-        why = "the plane rebuild: the camera build call points outside the exe";
-    else if (count_calls(rebuild, PLANE_REBUILD_SIZE, buildFn) != 1)
-        why = "the plane rebuild calls the camera build somewhere else too";
-    else if (aob_find_unique(rebuild, PLANE_REBUILD_SIZE, AOB_REBUILD_LOOP) < 0)
-        why = "the plane rebuild: the loop to the eye cameras isn't there";
-    else if (!is_sbs_var(sbs)) why = "the SBSDebug config var isn't named [Odyssey3D] SBSDebug";
-    if (why) {
-        plugin_log(1, "gun: %s (game update?)", why);
-        plugin_log(1, "gun: not hooked: in 3D the weapon stays flat, as in the game");
-        return NULL;
-    }
-    fg.sbsVar = sbs;
-    fg.cameraBuild = (CameraBuildFn)buildFn;
-    plugin_log(2, "gun: plane override checked (rebuild call at +0x%lX, camera build %p)",
-               call + (long)aob_len(AOB_OVERRIDE_REBUILD) - 1, (void *)buildFn);
-    return override;
+    return in_exe((uintptr_t)getter, size) && aob_find_unique(getter, size, aob) == 0 &&
+           rip_operand(getter + GETTER_RENDERER) == renderer;
 }
 
-// The weapon separation getter: checked, then hooked. Part of the gun group (only with the plane override hooked); if
-// it fails, the flat weapon under ray tracing keeps the game's Weapon Depth shift.
-static int attach_weapon_sep(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
+// The gun group: the weapon separation getter (renderer vtable +0x448), checked, then hooked, with the SBSDebug var.
+// Returns 1 when attached. Without it, the weapon keeps its depth under ray tracing too (its light and shadows may then
+// differ between the eyes).
+static int attach_gun(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
 {
     uint8_t *sep = (uint8_t *)resolve(HASH_WEAPON_SEP);
+    uintptr_t renderer = resolve(HASH_RENDERER);
+    plugin_log(1, "gun: resolved the weapon separation getter %p", (void *)sep);
     const char *why = NULL;
-    if (!in_exe((uintptr_t)sep, WEAPON_SEP_SIZE)) why = "the weapon separation getter didn't resolve into the game exe";
-    else if (aob_find_unique(sep, WEAPON_SEP_SIZE, AOB_WEAPON_SEP) != 0) why = "the weapon separation getter doesn't match";
+    if (!fg.sbsVar) why = "the SBSDebug var wasn't found";
+    else if (!in_exe(renderer, 8)) why = "the renderer global didn't resolve into the game exe";
+    else if (!check_getter(sep, WEAPON_SEP_SIZE, AOB_WEAPON_SEP, renderer)) why = "the weapon separation getter doesn't match";
     else if (!h->Attach(pluginHandle, sep, (void *)bd3d_thunk_weapon_sep, (void **)&fg.sepOrig)) {
         fg.sepOrig = NULL;
         why = "couldn't hook the weapon separation getter";
     }
     if (why) {
-        plugin_log(1, "gun: %s (game update?): with path tracing or RT Lighting or Shadows on the flat weapon keeps "
-                      "Weapon Depth's shift", why);
+        plugin_log(1, "gun: %s (game update?): the weapon keeps the game's depth, also under path tracing or RT Lighting "
+                      "or Shadows and with Fixed 3D",
+                   why);
         return 0;
     }
-    plugin_log(1, "gun: weapon separation hooked %p: with path tracing or RT Lighting or Shadows on the weapon's eye "
-                  "gap is 0", (void *)sep);
+    fg.rtRule = fg.boolFind && fg.var;
+    if (fg.rtRule)
+        plugin_log(1, "gun: weapon separation hooked %p: in side by side the weapon has the game's depth unless path "
+                      "tracing, RT Lighting or Shadows is on (then its eye gap is 0: flat; while [Odyssey3D] SBSDebug is on)",
+                   (void *)sep);
+    else
+        plugin_log(1, "gun: weapon separation hooked %p for Fixed 3D only: the ray tracing settings can't be read (the "
+                      "frame generation or screen effects checks failed), so the weapon keeps the game's depth under path "
+                      "tracing or RT Lighting or Shadows",
+                   (void *)sep);
     return 1;
 }
 
-// The gun group: checked, then attached on its own. Returns 1 when attached.
-static int attach_gun(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
-{
-    uint8_t *override = check_gun(resolve);
-    if (!override) return 0;
-    if (!h->Attach(pluginHandle, override, (void *)bd3d_thunk_plane_override, (void **)&fg.planeOrig)) {
-        plugin_log(1, "gun: couldn't hook the plane override: in 3D the weapon stays flat, as in the game");
-        return 0;
-    }
-    if (!fg.boolVar || !fg.var) {
-        plugin_log(1, "gun: hook attached, but the ray tracing settings can't be read (the frame generation or screen "
-                      "effects checks failed): the weapon stays flat, as in the game");
-        return 1;
-    }
-    plugin_log(1, "gun: hook attached; in side by side the weapon is seen from both eyes unless path tracing, RT "
-                  "Lighting or Shadows is on (while [Odyssey3D] SBSDebug is on; Weapon Depth sets how far apart)");
-    attach_weapon_sep(pluginHandle, h, resolve);
-    return 1;
-}
-
-// The full SBS group: the camera build (its start, the eye branch and the eye's aspect), the one the plane rebuild
-// calls. Fills in *build and returns 1, or logs why not and returns 0.
+// The full SBS group: the camera build (its start, the eye branch and the eye's aspect). Fills in *build and returns 1,
+// or logs why not and returns 0.
 static int check_full_sbs(ResolveFn resolve, uint8_t **build)
 {
     *build = (uint8_t *)resolve(HASH_CAMERA_BUILD);
@@ -2375,8 +2191,6 @@ static int check_full_sbs(ResolveFn resolve, uint8_t **build)
     const char *why = NULL;
     if (!fg.sbsVar) why = "the SBSDebug var wasn't found";
     else if (!in_exe((uintptr_t)*build, CAMERA_BUILD_SIZE)) why = "the camera build didn't resolve into the game exe";
-    else if (fg.cameraBuild && (uint8_t *)fg.cameraBuild != *build)
-        why = "the camera build isn't the one the plane rebuild calls";
     else if (aob_find_unique(*build, CAMERA_BUILD_SIZE, AOB_CAMERA_BUILD) != 0) why = "the camera build: start doesn't match";
     else if (aob_find_unique(*build, CAMERA_BUILD_SIZE, AOB_CAMERA_EYE) < 0) why = "the camera build: the eye branch isn't there";
     else if (aob_find_unique(*build, CAMERA_BUILD_SIZE, AOB_CAMERA_EYE_ASPECT) < 0)
@@ -2446,21 +2260,22 @@ static int attach_loading(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
 }
 
 // The HUD group (see the top): the layer resize and target (their starts and where they store the size), and the
-// constant upload the camera constants builder sends the canvas camera to (the canvas size and the eye where the block
-// layout above has them). Fills in t[0..2] (resize, target, upload) and returns 1, or logs
-// why not and returns 0.
+// constant buffer map the camera constants builder copies the canvas camera into (its start; in the builder, its frame,
+// the canvas size and the eye where the block layout above has them, the map call and the copy from the block after
+// it). Fills in t[0..2] (resize, target, map) and hud.mapReturn and returns 1, or logs why not and returns 0.
 static int check_hud(ResolveFn resolve, uint8_t **t)
 {
     t[0] = (uint8_t *)resolve(HASH_LAYER_RESIZE);
     t[1] = (uint8_t *)resolve(HASH_LAYER_TARGET);
-    t[2] = (uint8_t *)resolve(HASH_CB_UPLOAD);
+    t[2] = (uint8_t *)resolve(HASH_CB_MAP);
     const uint8_t *consts = (const uint8_t *)resolve(HASH_CAMERA_CONSTS);
     const char *why = NULL;
-    long at;
+    long at = -1;
+    const uint8_t *call = NULL;
     if (!loading.tickOrig) why = "the layer tick isn't hooked";
-    else if (!fg.boolVar) why = "the settings lookup wasn't found (for 3D Mode)";
+    else if (!fg.boolFind) why = "the settings lookup wasn't found (for 3D Mode)";
     else if (!in_exe((uintptr_t)t[0], LAYER_RESIZE_SIZE) || !in_exe((uintptr_t)t[1], LAYER_TARGET_SIZE) ||
-             !in_exe((uintptr_t)t[2], CB_UPLOAD_SIZE) || !in_exe((uintptr_t)consts, CAMERA_CONSTS_SIZE))
+             !in_exe((uintptr_t)t[2], CB_MAP_SIZE) || !in_exe((uintptr_t)consts, CAMERA_CONSTS_SIZE))
         why = "a function didn't resolve into the game exe";
     else if (aob_find_unique(t[0], LAYER_RESIZE_SIZE, AOB_LAYER_RESIZE) != 0) why = "the layer resize: start doesn't match";
     else if (aob_find_unique(t[0], LAYER_RESIZE_SIZE, AOB_LAYER_RESIZE_SAME) < 0)
@@ -2468,18 +2283,23 @@ static int check_hud(ResolveFn resolve, uint8_t **t)
     else if (aob_find_unique(t[1], LAYER_TARGET_SIZE, AOB_LAYER_TARGET) != 0) why = "the layer target: start doesn't match";
     else if (aob_find_unique(t[1], LAYER_TARGET_SIZE, AOB_LAYER_TARGET_SIZE) < 0)
         why = "the layer target: its size isn't at +0x30";
-    else if (aob_find_unique(t[2], CB_UPLOAD_SIZE, AOB_CB_UPLOAD) != 0) why = "the constant upload: start doesn't match";
+    else if (aob_find_unique(t[2], CB_MAP_SIZE, AOB_CB_MAP) != 0) why = "the constant buffer map: start doesn't match";
+    else if (aob_find_unique(consts, CAMERA_CONSTS_SIZE, AOB_CAMERA_CONSTS) != 0)
+        why = "the camera constants: start doesn't match";
     else if (aob_find_unique(consts, CAMERA_CONSTS_SIZE, AOB_CONSTS_CANVAS) < 0)
         why = "the camera constants: the canvas size isn't stored where expected";
     else if ((at = aob_find_unique(consts, CAMERA_CONSTS_SIZE, AOB_CONSTS_UPLOAD)) < 0 ||
-             call_target(consts + at + aob_len(AOB_CONSTS_UPLOAD) - 1) != (uintptr_t)t[2])
-        why = "the camera constants: the camera block isn't uploaded where expected";
+             call_target(call = consts + at + aob_len(AOB_CONSTS_UPLOAD) - 1) != (uintptr_t)t[2])
+        why = "the camera constants: the camera block isn't mapped where expected";
+    else if (aob_find_unique(consts, CAMERA_CONSTS_SIZE, AOB_CONSTS_COPY) != (long)(call + 5 - consts))
+        why = "the camera constants: the block isn't copied from where expected";
     if (why) {
         plugin_log(1, "hud: %s (game update?): not hooked, the HUD stays laid out over the whole window in full SBS", why);
         return 0;
     }
     hud.resizeFn = t[0];
     hud.targetFn = t[1];
+    hud.mapReturn = (uintptr_t)call + 5;
     return 1;
 }
 
@@ -2490,19 +2310,19 @@ static int attach_hud(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
     if (output.monitor || !full.buildOrig) return 0;
     uint8_t *t[3];
     if (!check_hud(resolve, t)) return 0;
-    void *thunks[3] = { (void *)bd3d_thunk_layer_resize, (void *)bd3d_thunk_layer_target, (void *)bd3d_thunk_cb_upload };
-    void **origs[3] = { (void **)&hud.resizeOrig, (void **)&hud.targetOrig, (void **)&hud.uploadOrig };
+    void *thunks[3] = { (void *)bd3d_thunk_layer_resize, (void *)bd3d_thunk_layer_target, (void *)bd3d_thunk_cb_map };
+    void **origs[3] = { (void **)&hud.resizeOrig, (void **)&hud.targetOrig, (void **)&hud.mapOrig };
     int n = 0;
     while (n < 3 && h->Attach(pluginHandle, t[n], thunks[n], origs[n])) n++;
     if (n < 3) {
         // A hook that can't be taken off keeps its original, so it passes everything on (hud.on stays 0).
         while (n-- > 0)
             if (h->Detach(pluginHandle, t[n])) *origs[n] = NULL;
-        plugin_log(1, "hud: couldn't hook the layers or the constant upload: the HUD stays laid out over the whole window");
+        plugin_log(1, "hud: couldn't hook the layers or the constant buffer map: the HUD stays laid out over the whole window");
         return 0;
     }
     hud.on = 1;
-    plugin_log(1, "hud: layer resize, layer target and constant upload hooked; in full SBS with 3D Mode on the HUD and "
+    plugin_log(1, "hud: layer resize, layer target and constant buffer map hooked; in full SBS with 3D Mode on the HUD and "
                   "notifications are laid out one eye wide");
     return 1;
 }
@@ -2514,30 +2334,20 @@ static ResolveFn red4ext_resolver(void)
     return r4e ? (ResolveFn)(void *)GetProcAddress(r4e, "RED4ext_ResolveAddress") : NULL;
 }
 
-// A camera thunk and the getter behind it: the renderer global, the Odyssey object and the field they read.
-static int check_camera_thunk(const uint8_t *thunk, const uint8_t *getter, const char *getterAob, uintptr_t renderer)
-{
-    return in_exe((uintptr_t)thunk, CAMERA_THUNK_SIZE) && in_exe((uintptr_t)getter, STEREO_GETTER_SIZE) &&
-           aob_find_unique(thunk, CAMERA_THUNK_SIZE, AOB_CAMERA_THUNK) == 0 && rip_operand(thunk) == renderer &&
-           call_target(thunk + CAMERA_THUNK_JMP) == (uintptr_t)getter &&
-           aob_find_unique(getter, STEREO_GETTER_SIZE, getterAob) == 0;
-}
-
-// What the fixed mode reads or writes besides the thunks: the fade's fields and the weapon's convergence. If one fails,
-// only that part is lost (logged).
+// What the fixed mode reads besides the getters: the aim flag (in the stereo update), Depth and Weapon Depth (in the
+// settings setter). If one fails, only the fade's details and the two sliders are lost (logged).
 static void check_stereo_extras(ResolveFn resolve)
 {
-    uint8_t *body = (uint8_t *)resolve(HASH_STEREO_BODY);
-    uint8_t *var = (uint8_t *)resolve(HASH_VAR_WEAPON_CONV);
-    stereo.fadeChecked = in_exe((uintptr_t)body, STEREO_BODY_SIZE) &&
-                         aob_find_unique(body, STEREO_BODY_SIZE, AOB_STEREO_FADE) >= 0;
-    if (!stereo.fadeChecked) plugin_log(1, "fixed: the fade while aiming doesn't match: only its end is seen");
-    const char *const *names = (const char *const *)var;
-    if (in_exe((uintptr_t)var, VAR_VALUE + 4) && text_is(names[VAR_NAME / 8], "WeaponConvergenceDistance") &&
-        text_is(names[VAR_GROUP / 8], "Odyssey3D"))
-        stereo.weaponConvVar = var;
-    else
-        plugin_log(1, "fixed: the WeaponConvergenceDistance var doesn't match: the weapon keeps the game's convergence");
+    uint8_t *update = (uint8_t *)resolve(HASH_STEREO_UPDATE);
+    uint8_t *settings = (uint8_t *)resolve(HASH_STEREO_SETTINGS);
+    stereo.fadeChecked = in_exe((uintptr_t)update, STEREO_UPDATE_SIZE) &&
+                         aob_find_unique(update, STEREO_UPDATE_SIZE, AOB_STEREO_AIM) >= 0 &&
+                         in_exe((uintptr_t)settings, STEREO_SETTINGS_SIZE) &&
+                         aob_find_unique(settings, STEREO_SETTINGS_SIZE, AOB_STEREO_DEPTH) >= 0 &&
+                         aob_find_unique(settings, STEREO_SETTINGS_SIZE, AOB_STEREO_WEAPON) >= 0;
+    if (!stereo.fadeChecked)
+        plugin_log(1, "fixed: the aim flag, Depth or Weapon Depth isn't where expected: only the fade's end is seen, and "
+                      "Depth and Weapon Depth count as their middle");
 }
 
 // The field of view for the log. If it fails, only the log loses it.
@@ -2553,25 +2363,23 @@ static void attach_stereo_update(void *pluginHandle, R4eHooking *h, ResolveFn re
         plugin_log(1, "fixed: stereo update hooked %p", (void *)update);
 }
 
-// The camera's two thunks, checked, then attached as a group of their own. Needs fg.sbsVar (find_output_var).
+// The camera's two getters, checked, then attached as a group of their own. Needs fg.sbsVar (find_output_var).
 static int attach_stereo(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
 {
     uint8_t *sep = (uint8_t *)resolve(HASH_CAMERA_SEP), *conv = (uint8_t *)resolve(HASH_CAMERA_CONV);
-    uint8_t *sepGetter = (uint8_t *)resolve(HASH_SEP_GETTER), *convGetter = (uint8_t *)resolve(HASH_CONV_GETTER);
     uintptr_t renderer = resolve(HASH_RENDERER);
-    plugin_log(1, "fixed: resolved thunks %p %p, getters %p %p, renderer %p", (void *)sep, (void *)conv,
-               (void *)sepGetter, (void *)convGetter, (void *)renderer);
+    plugin_log(1, "fixed: resolved getters %p %p, renderer %p", (void *)sep, (void *)conv, (void *)renderer);
     const char *why = NULL;
     if (!fg.sbsVar) why = "the SBSDebug var wasn't found";
     else if (!in_exe(renderer, 8)) why = "the renderer global didn't resolve into the game exe";
-    else if (!check_camera_thunk(sep, sepGetter, AOB_SEP_GETTER, renderer)) why = "the separation thunk doesn't match";
-    else if (!check_camera_thunk(conv, convGetter, AOB_CONV_GETTER, renderer)) why = "the convergence thunk doesn't match";
+    else if (!check_getter(sep, CAMERA_GETTER_SIZE, AOB_CAMERA_SEP, renderer)) why = "the separation getter doesn't match";
+    else if (!check_getter(conv, CAMERA_GETTER_SIZE, AOB_CAMERA_CONV, renderer)) why = "the convergence getter doesn't match";
     else if (!h->Attach(pluginHandle, sep, (void *)bd3d_thunk_camera_sep, (void **)&stereo.sepOrig))
-        why = "couldn't hook the separation thunk";
+        why = "couldn't hook the separation getter";
     else {
         stereo.renderer = (uint8_t *const *)renderer; // nothing renders yet: plugins load before the game's first frame
         if (!h->Attach(pluginHandle, conv, (void *)bd3d_thunk_camera_conv, (void **)&stereo.convOrig)) {
-            why = "couldn't hook the convergence thunk";
+            why = "couldn't hook the convergence getter";
             // If it stays attached it still needs its original; Ctrl+F8 stays off with no convergence hook.
             if (h->Detach(pluginHandle, sep)) stereo.sepOrig = NULL;
             stereo.convOrig = NULL;
@@ -2581,7 +2389,7 @@ static int attach_stereo(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
         plugin_log(1, "fixed: %s (game update?): not hooked, stereo stays as the game sets it", why);
         return 0;
     }
-    plugin_log(1, "fixed: camera separation and convergence hooked");
+    plugin_log(1, "fixed: camera separation and convergence hooked (the convergence getter is the weapon's too)");
     check_stereo_extras(resolve);
     attach_stereo_update(pluginHandle, h, resolve);
     return 1;
