@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Support for game patch 2.51.
 - README, Nexus page, settings ini and TECHNICAL.md: 3D Mode needs the game's Monitor setting at 1, the Windows main
   display. The game checks for Monitor 1 before it offers 3D Mode, also on the 3D monitor it was made for. Glasses or
   a headset display on Monitor 2 or higher must be made the Windows main display.
