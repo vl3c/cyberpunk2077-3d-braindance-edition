@@ -127,7 +127,9 @@
 // 1), maps half of it there instead: it is changed where the camera constants builder uploads it. In 2.51 the builder
 // maps the constant buffer (the generic map), copies its 0x360-byte block in, then unmaps it; the hook on the map
 // changes the builder's block on its stack before the copy, only when the map was called from there (its return
-// address), the block is a flat canvas camera (canvas_matrix: its size is the matrix's own), an eye's, in a full SBS
+// address). 2.51 has two builders: the camera constants builder, whose block is a camera's (the world views; in 2.5 also
+// the UI's), and the canvas constants builder, which writes ink's flat canvas matrix for a canvas size and an eye kind
+// it is passed (the UI passes). Either way, only when the block is a flat canvas camera (canvas_matrix: its size is the matrix's own), an eye's, in a full SBS
 // window while these layers are laid out one eye wide; every copy of the canvas matrix in it, as the VR port's
 // ShiftInkCamera does. A block left alone while they are is logged once per reason (map_rejected). Menus and loading screens
 // are drawn flat, by the centre.
@@ -306,6 +308,8 @@ static const char AOB_LAYER_TICK[] =
 #define LAYER_TARGET_SIZE 0xEF       // 2.51: 0xCE1B20-0xCE1C0F
 #define CB_MAP_SIZE 0x179            // 2.51: 0x38E9320-0x38E9499, with its chained parts
 #define CAMERA_CONSTS_SIZE 0x1022    // 2.51: 0x3487D30-0x3488D52
+#define HASH_CANVAS_CONSTS 1675180874u // the canvas constants builder (ink's flat canvas camera, 0x360 bytes)
+#define CANVAS_CONSTS_SIZE 0x36E     // 2.51: 0x3487940-0x3487CAE
 #define LAYER_SLOT_RESIZE 30         // vtable slots (+0xF0, +0x120)
 #define LAYER_SLOT_TARGET 36
 #define LAYER_SIZE 0x30              // float width, height: the layer's own size (what resize and target set)
@@ -317,6 +321,9 @@ static const char AOB_LAYER_TICK[] =
 // Where the builder's block is, from the buffer handle it passes the map: its frame has rbp = rsp + 100h (the
 // prologue), the handle at rbp+818h and the block at rsp+70h.
 #define CONSTS_BLOCK_FROM_BUFFER 0x8A8
+// The same for the canvas constants builder: rbp = rsp + 100h, the handle at rbp+318h (its sixth argument's slot, in
+// its caller's frame) and the block at rsp+20h.
+#define CANVAS_BLOCK_FROM_BUFFER 0x3F8
 #define HUD_RELAYOUT_MS 1000         // a layer laid out again at most this often
 // The layer resize's start (layer in r15, width in edi, height in ebx), and its "same size" test of +0x30 / +0x34.
 static const char AOB_LAYER_RESIZE[] =
@@ -341,6 +348,22 @@ static const char AOB_CONSTS_UPLOAD[] =
     "0F B6 87 98 03 00 00 48 8D 8D 18 08 00 00 F3 0F 10 87 C0 03 00 00 41 B9 60 03 00 00 8B 9D 28 08 00 00 45 33 C0 "
     "F3 0F 11 85 C0 02 00 00 89 85 C4 02 00 00 89 9D 18 08 00 00 E8";
 static const char AOB_CONSTS_COPY[] = "48 85 C0 0F 84 ?? ?? ?? ?? 48 8D 54 24 70 B9 06 00 00 00";
+// The canvas constants builder (rcx, width, height, slot, buffer handle, eye kind): its start, rbp = rsp + 100h (lea
+// rbp,[rax-2E8h] after one push; sub rsp,3E0h); in it, the canvas matrix's 2 / width and -2 / height (divss by the
+// width in xmm8 and the height in xmm9), its first row at block float 0 (movaps [rsp+20h], xmm3), the canvas size at
+// block float 188 (movaps [rbp+210h], xmm2: the block is at rbp-0E0h), the map's arguments (r9d 0x360, r8d 0, rcx
+// &[rbp+318h]), the eye kind into block +852 ([rbp+274h]) and the handle into [rbp+318h] right before the map call
+// (the E8), and the copy from the block (rsp+20h), six 0x80-byte steps and the rest, after it.
+static const char AOB_CANVAS_CONSTS[] =
+    "48 8B C4 48 89 58 08 48 89 78 10 55 48 8D A8 18 FD FF FF 48 81 EC E0 03 00 00";
+static const char AOB_CANVAS_MATRIX[] = "F3 41 0F 5E C1";
+static const char AOB_CANVAS_MATRIX_W[] = "F3 41 0F 5E D0";
+static const char AOB_CANVAS_ROW[] = "0F 29 5C 24 20";
+static const char AOB_CANVAS_SIZE[] = "0F 29 95 10 02 00 00";
+static const char AOB_CANVAS_ARGS[] =
+    "41 B9 60 03 00 00 0F 16 D6 45 33 C0 66 0F 7F 8D 80 01 00 00 0F 28 CE 89 8D 58 02 00 00 48 8D 8D 18 03 00 00";
+static const char AOB_CANVAS_UPLOAD[] = "89 85 74 02 00 00 89 9D 18 03 00 00 E8";
+static const char AOB_CANVAS_COPY[] = "48 85 C0 0F 84 ?? ?? ?? ?? 48 8D 4C 24 20 BA 06 00 00 00";
 
 // Fixed 3D. The view producer reads these two through renderer vtable +0x440 and +0x450 (metres; the eye cameras sit
 // half the separation left and right of the centre, and the convergence is the distance with no parallax between the
@@ -525,6 +548,7 @@ static struct {
     LayerTargetFn targetOrig;
     CbMapFn mapOrig;
     uintptr_t mapReturn;                         // where the camera constants builder's map call returns to
+    uintptr_t canvasReturn;                      // where the canvas constants builder's map call returns to
     const void *resizeFn, *targetFn;             // the game's layer resize and target (what a layer's slots hold)
     volatile LONG on;                            // all three hooks are attached
     struct { const uint8_t *layer; DWORD tick; } stuck[4]; // per-eye layers whose layout didn't take, and when
@@ -1571,12 +1595,12 @@ static void map_rejected(int why, const float *p, int32_t eye, float w, float h)
                           "%.0fx%.0f), not a full SBS window with 3D Mode on: not widened",
                        eye == 1 ? "left" : "right", w, h, p[INK_CAMERA_CANVAS], p[INK_CAMERA_CANVAS + 1]);
         else
-            plugin_log(1, "hud: the camera constants builder mapped no block of its own here: not widened");
+            plugin_log(1, "hud: a constants builder mapped no block of its own here: not widened");
     }
     (void)n;
     LONG64 total = hud.rejected[0] + hud.rejected[1] + hud.rejected[2] + hud.rejected[3];
     if (!hud.widened && total >= MAP_SUMMARY_AFTER && !hud.summaryLogged && !InterlockedExchange(&hud.summaryLogged, 1))
-        plugin_log(1, "hud: %lld of the camera constants builder's blocks seen while the HUD is one eye wide, none "
+        plugin_log(1, "hud: %lld of the camera and canvas constants builders' blocks seen while the HUD is one eye wide, none "
                       "widened: %lld not a canvas camera (the last's first row %.6g %.6g %.6g %.6g, eye %ld), %lld with "
                       "another eye, %lld not a full SBS canvas, %lld without a block",
                    (long long)total, (long long)hud.rejected[MAP_NOT_CANVAS], p ? p[0] : 0.0f, p ? p[1] : 0.0f,
@@ -1597,11 +1621,12 @@ static void map_rejected(int why, const float *p, int32_t eye, float w, float h)
 // out one eye wide.
 HOOK void *hook_cb_map(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t size, uintptr_t ret)
 {
-    if (ret == hud.mapReturn && hud.oneEye) {
+    size_t from = ret == hud.mapReturn ? CONSTS_BLOCK_FROM_BUFFER : ret == hud.canvasReturn ? CANVAS_BLOCK_FROM_BUFFER : 0;
+    if (from && hud.oneEye) {
         if (size != INK_CAMERA_BYTES || offset != 0 || !buffer) {
             map_rejected(MAP_NO_BLOCK, NULL, 0, 0.0f, 0.0f);
         } else {
-            float *p = (float *)((uint8_t *)buffer - CONSTS_BLOCK_FROM_BUFFER);
+            float *p = (float *)((uint8_t *)buffer - from);
             int32_t eye = *(const int32_t *)((const uint8_t *)p + INK_CAMERA_EYE);
             float w = 0.0f, h = 0.0f;
             if (!canvas_matrix(p, &w, &h))
@@ -1614,18 +1639,20 @@ HOOK void *hook_cb_map(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t si
                 int copies = widen_canvas(p, INK_CAMERA_BYTES / sizeof(float));
                 LONG64 n = InterlockedIncrement64(&hud.widened);
                 if (!hud.widenedLogged && !InterlockedExchange(&hud.widenedLogged, 1))
-                    plugin_log(1, "hud: first eye canvas camera widened (%s eye, canvas %.0fx%.0f, the builder's field "
-                                  "%.0fx%.0f, %d copies of its matrix): the HUD laid out one eye wide fills the eye",
-                               eye == 1 ? "left" : "right", w, h, p[INK_CAMERA_CANVAS], p[INK_CAMERA_CANVAS + 1], copies);
+                    plugin_log(1, "hud: first eye canvas camera widened (%s eye, from the %s constants builder, canvas "
+                                  "%.0fx%.0f, the builder's field %.0fx%.0f, %d copies of its matrix): the HUD laid out "
+                                  "one eye wide fills the eye",
+                               eye == 1 ? "left" : "right", from == CANVAS_BLOCK_FROM_BUFFER ? "canvas" : "camera", w, h,
+                               p[INK_CAMERA_CANVAS], p[INK_CAMERA_CANVAS + 1], copies);
                 else if ((n & (n - 1)) == 0)
                     plugin_log(2, "hud: %lld eye canvas cameras widened", (long long)n);
             }
         }
-    } else if (size == INK_CAMERA_BYTES && offset == 0 && hud.oneEye && ret != hud.mapReturn && !hud.widened &&
+    } else if (!from && size == INK_CAMERA_BYTES && offset == 0 && hud.oneEye && !hud.widened &&
                !hud.otherCallerLogged && !InterlockedExchange(&hud.otherCallerLogged, 1)) {
-        plugin_log(1, "hud: a 0x360-byte map called from %p, not the camera constants builder's %p (another mod's hook "
-                      "on the map, or another builder): its blocks aren't widened",
-                   (void *)ret, (void *)hud.mapReturn);
+        plugin_log(1, "hud: a 0x360-byte map called from %p, not the camera or canvas constants builder's (%p, %p; "
+                      "another mod's hook on the map, or another builder): its blocks aren't widened",
+                   (void *)ret, (void *)hud.mapReturn, (void *)hud.canvasReturn);
     }
     return hud.mapOrig(buffer, rdx, offset, size);
 }
@@ -2322,20 +2349,23 @@ static int attach_loading(void *pluginHandle, R4eHooking *h, ResolveFn resolve)
 // The HUD group (see the top): the layer resize and target (their starts and where they store the size), and the
 // constant buffer map the camera constants builder copies the canvas camera into (its start; in the builder, its frame,
 // the canvas size and the eye where the block layout above has them, the map call and the copy from the block after
-// it). Fills in t[0..2] (resize, target, map) and hud.mapReturn and returns 1, or logs why not and returns 0.
+// it; the same for the canvas constants builder, and its canvas matrix). Fills in t[0..2] (resize, target, map),
+// hud.mapReturn and hud.canvasReturn and returns 1, or logs why not and returns 0.
 static int check_hud(ResolveFn resolve, uint8_t **t)
 {
     t[0] = (uint8_t *)resolve(HASH_LAYER_RESIZE);
     t[1] = (uint8_t *)resolve(HASH_LAYER_TARGET);
     t[2] = (uint8_t *)resolve(HASH_CB_MAP);
     const uint8_t *consts = (const uint8_t *)resolve(HASH_CAMERA_CONSTS);
+    const uint8_t *canvas = (const uint8_t *)resolve(HASH_CANVAS_CONSTS);
     const char *why = NULL;
     long at = -1;
-    const uint8_t *call = NULL;
+    const uint8_t *call = NULL, *canvasCall = NULL;
     if (!loading.tickOrig) why = "the layer tick isn't hooked";
     else if (!fg.boolFind) why = "the settings lookup wasn't found (for 3D Mode)";
     else if (!in_exe((uintptr_t)t[0], LAYER_RESIZE_SIZE) || !in_exe((uintptr_t)t[1], LAYER_TARGET_SIZE) ||
-             !in_exe((uintptr_t)t[2], CB_MAP_SIZE) || !in_exe((uintptr_t)consts, CAMERA_CONSTS_SIZE))
+             !in_exe((uintptr_t)t[2], CB_MAP_SIZE) || !in_exe((uintptr_t)consts, CAMERA_CONSTS_SIZE) ||
+             !in_exe((uintptr_t)canvas, CANVAS_CONSTS_SIZE))
         why = "a function didn't resolve into the game exe";
     else if (aob_find_unique(t[0], LAYER_RESIZE_SIZE, AOB_LAYER_RESIZE) != 0) why = "the layer resize: start doesn't match";
     else if (aob_find_unique(t[0], LAYER_RESIZE_SIZE, AOB_LAYER_RESIZE_SAME) < 0)
@@ -2353,6 +2383,20 @@ static int check_hud(ResolveFn resolve, uint8_t **t)
         why = "the camera constants: the camera block isn't mapped where expected";
     else if (aob_find_unique(consts, CAMERA_CONSTS_SIZE, AOB_CONSTS_COPY) != (long)(call + 5 - consts))
         why = "the camera constants: the block isn't copied from where expected";
+    else if (aob_find_unique(canvas, CANVAS_CONSTS_SIZE, AOB_CANVAS_CONSTS) != 0)
+        why = "the canvas constants: start doesn't match";
+    else if (aob_find_unique(canvas, CANVAS_CONSTS_SIZE, AOB_CANVAS_MATRIX) < 0 ||
+             aob_find_unique(canvas, CANVAS_CONSTS_SIZE, AOB_CANVAS_MATRIX_W) < 0 ||
+             aob_find_unique(canvas, CANVAS_CONSTS_SIZE, AOB_CANVAS_ROW) < 0)
+        why = "the canvas constants: the canvas matrix isn't built where expected";
+    else if (aob_find_unique(canvas, CANVAS_CONSTS_SIZE, AOB_CANVAS_SIZE) < 0)
+        why = "the canvas constants: the canvas size isn't stored where expected";
+    else if (aob_find_unique(canvas, CANVAS_CONSTS_SIZE, AOB_CANVAS_ARGS) < 0 ||
+             (at = aob_find_unique(canvas, CANVAS_CONSTS_SIZE, AOB_CANVAS_UPLOAD)) < 0 ||
+             call_target(canvasCall = canvas + at + aob_len(AOB_CANVAS_UPLOAD) - 1) != (uintptr_t)t[2])
+        why = "the canvas constants: the canvas block isn't mapped where expected";
+    else if (aob_find_unique(canvas, CANVAS_CONSTS_SIZE, AOB_CANVAS_COPY) != (long)(canvasCall + 5 - canvas))
+        why = "the canvas constants: the block isn't copied from where expected";
     if (why) {
         plugin_log(1, "hud: %s (game update?): not hooked, the HUD stays laid out over the whole window in full SBS", why);
         return 0;
@@ -2360,6 +2404,7 @@ static int check_hud(ResolveFn resolve, uint8_t **t)
     hud.resizeFn = t[0];
     hud.targetFn = t[1];
     hud.mapReturn = (uintptr_t)call + 5;
+    hud.canvasReturn = (uintptr_t)canvasCall + 5;
     return 1;
 }
 
