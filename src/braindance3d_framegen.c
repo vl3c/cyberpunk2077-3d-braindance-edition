@@ -116,6 +116,12 @@
 // Attached unless the output is a 3D monitor's own, so Mod Settings' Output switches between Half SBS, Full SBS and Auto
 // live (output_reread).
 //
+// Photo mode in a full SBS window. Photo mode is drawn flat, so the menu squeeze shows it, but unlike menus it isn't kept
+// in a 16:9 block in the middle of the window: the picture and photo mode's own layer (inkPhotoModeLayer, with its key
+// hints at the window's sides) fill the whole width, and the middle 16:9 block the squeeze shows of a menu cut a quarter
+// off each side (a Nexus user's report, 2026-12-24). The same layer tick notes whether that layer is active
+// (framegen_photo_mode), and while it is the squeeze shows each eye the whole frame, fitted to the eye's width.
+//
 // The HUD in a full SBS window. In a 3D frame ink draws two of its layers once per eye, each into its eye's half: the
 // HUD (inkHUDLayer) and the game's notifications (inkGameNotificationsLayer). The game lays them out over the whole
 // window and draws that whole canvas into each half, so the HUD came out squashed to half its width in each eye. Here
@@ -544,7 +550,7 @@ static struct {
     volatile DWORD centreTick;
 } full;
 
-// Loading screens drawn flat in a wide window (check_loading).
+// Loading screens drawn flat in a wide window (check_loading), and photo mode's layer (framegen_photo_mode).
 static struct {
     LayerTickFn tickOrig;
     SRWLOCK lock;                              // guards the class table
@@ -555,8 +561,10 @@ static struct {
     volatile LONG up, flat;    // logged states: the layer up, its frames drawn flat
     volatile LONG classesLogged;
     volatile LONG64 flatFrames;
+    volatile LONG64 photoFrame; // menus_game_frame() + 1 when photo mode's layer was last ticked active; 0: not up
+    volatile LONG photoUp;      // logged state: photo mode's layer up
 } loading;
-enum { LAYER_OTHER = 1, LAYER_LOADING = 2, LAYER_UNKNOWN = 3, LAYER_PER_EYE = 4 };
+enum { LAYER_OTHER = 1, LAYER_LOADING = 2, LAYER_UNKNOWN = 3, LAYER_PER_EYE = 4, LAYER_PHOTO = 5 };
 
 // The HUD laid out one eye wide in a full SBS window (check_hud).
 static struct {
@@ -1331,8 +1339,8 @@ HOOK int64_t hook_camera_build(uint8_t *camera)
 // ---------------------------------------------------------------- loading screens in a wide window
 
 // What class the layer behind vtable is: LAYER_LOADING (inkLoadingLayer), LAYER_PER_EYE (inkHUDLayer or
-// inkGameNotificationsLayer, the two a 3D frame draws once per eye), LAYER_OTHER (another of ink's layers), or
-// LAYER_UNKNOWN (its class doesn't read as one of ink's: inkLayer isn't among its parents).
+// inkGameNotificationsLayer, the two a 3D frame draws once per eye), LAYER_PHOTO (inkPhotoModeLayer), LAYER_OTHER
+// (another of ink's layers), or LAYER_UNKNOWN (its class doesn't read as one of ink's: inkLayer isn't among its parents).
 static int layer_class(const void *vtable, const uint8_t *layer)
 {
     void *const *slots = (void *const *)vtable;
@@ -1342,6 +1350,7 @@ static int layer_class(const void *vtable, const uint8_t *layer)
     for (int depth = 0; depth < CLASS_DEPTH && cls && readable(cls, CLASS_NAME + sizeof(uint64_t)); depth++) {
         uint64_t name = *(const uint64_t *)(cls + CLASS_NAME);
         if (depth == 0 && name == cname("inkLoadingLayer")) kind = LAYER_LOADING;
+        if (depth == 0 && name == cname("inkPhotoModeLayer")) kind = LAYER_PHOTO;
         if (depth == 0 && (name == cname("inkHUDLayer") || name == cname("inkGameNotificationsLayer")))
             kind = LAYER_PER_EYE;
         if (name == cname("inkLayer")) return kind;
@@ -1372,6 +1381,7 @@ static int layer_kind(const uint8_t *layer)
     if (known) return kind;
     if (kind == LAYER_LOADING) plugin_log(1, "loading: found the loading layer (vtable %p)", vtable);
     else if (kind == LAYER_PER_EYE) plugin_log(1, "hud: found a layer drawn once per eye (vtable %p)", vtable);
+    else if (kind == LAYER_PHOTO) plugin_log(1, "photo mode: found photo mode's layer (vtable %p)", vtable);
     else if (kind == LAYER_UNKNOWN && !InterlockedExchange(&loading.classesLogged, 1))
         plugin_log(1, "loading: a layer's class doesn't read as one of ink's (vtable %p, game update?): loading screens "
                       "stay as the game draws them",
@@ -1379,27 +1389,40 @@ static int layer_kind(const uint8_t *layer)
     return kind;
 }
 
+// Whether a layer last ticked active at upFrame (menus_game_frame() + 1 then, 0 if not active) was in the last
+// LOADING_TICK_FRAMES game frames.
+static int layer_up(LONG64 upFrame) { return upFrame && menus_game_frame() + 1 - upFrame <= LOADING_TICK_FRAMES; }
+
 // Whether the loading layer was ticked active in the last LOADING_TICK_FRAMES game frames.
-static int loading_up(void)
-{
-    LONG64 up = loading.upFrame;
-    return up && menus_game_frame() + 1 - up <= LOADING_TICK_FRAMES;
-}
+static int loading_up(void) { return layer_up(loading.upFrame); }
 
 static int64_t hud_tick(uint8_t *layer, const LayerTick *tick, void *jobs);
 static void settings_tick(void);
 
-// Notes whether the loading layer is up, each time ink ticks it. A layer drawn per eye goes to hud_tick. Also checks the
-// settings files once a second (settings_tick), so Output switches in menus too and without the Fixed 3D hooks.
+// Notes whether the loading layer or photo mode's layer is up, each time ink ticks it. ink stops ticking photo mode's
+// layer when photo mode closes, so it is gone once LOADING_TICK_FRAMES game frames pass without a tick: logged from the
+// next tick of another layer (framegen_photo_mode goes by the frames, not by this). A layer drawn per eye goes to
+// hud_tick. Also checks the settings files once a second (settings_tick), so Output switches in menus too and without
+// the Fixed 3D hooks.
 HOOK int64_t hook_layer_tick(uint8_t *layer, const LayerTick *tick, void *jobs)
 {
     settings_tick();
     int kind = layer ? layer_kind(layer) : 0;
+    if (kind != LAYER_PHOTO && loading.photoUp && !layer_up(loading.photoFrame) &&
+        InterlockedExchange(&loading.photoUp, 0))
+        plugin_log(1, "photo mode: its layer is gone (not ticked for %d game frames, game frame %lld)",
+                   LOADING_TICK_FRAMES, (long long)menus_game_frame());
     if (kind == LAYER_LOADING) {
         LONG active = layer[LAYER_ACTIVE] != 0;
         InterlockedExchange64(&loading.upFrame, active ? menus_game_frame() + 1 : 0);
         if (InterlockedExchange(&loading.up, active) != active)
             plugin_log(1, "loading: the loading screen is %s (game frame %lld)", active ? "up" : "gone",
+                       (long long)menus_game_frame());
+    } else if (kind == LAYER_PHOTO) {
+        LONG active = layer[LAYER_ACTIVE] != 0;
+        InterlockedExchange64(&loading.photoFrame, active ? menus_game_frame() + 1 : 0);
+        if (InterlockedExchange(&loading.photoUp, active) != active)
+            plugin_log(1, "photo mode: its layer is %s (game frame %lld)", active ? "up" : "gone",
                        (long long)menus_game_frame());
     } else if (kind == LAYER_PER_EYE && hud.on && tick) {
         return hud_tick(layer, tick, jobs);
@@ -1413,6 +1436,8 @@ int framegen_loading_flat(void)
     unsigned w, h;
     return menus_window_size(&w, &h) && (float)w > WIDE_WINDOW_ASPECT * (float)h;
 }
+
+int framegen_photo_mode(void) { return loading.tickOrig && layer_up(loading.photoFrame); }
 
 // In FlagCompute's result: clears the stereo features while framegen_loading_flat says so. Logs each change.
 static void loading_flags(uint64_t *bits)

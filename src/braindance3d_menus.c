@@ -124,7 +124,8 @@ static struct {
     ID3D12Device *device;
     ID3D12CommandQueue *queue;
     ID3D12RootSignature *rootSig;
-    int fullLogged;                // the half map last logged: 1 half SBS, 2 + 1000 x the block's share in full SBS
+    int fullLogged;                // the half map last logged: 1 half SBS, 2 + 1000 x the block's share in full SBS,
+                                   // -1 - (width + 65536 x height) for photo mode in full SBS
     ID3D12PipelineState *pso;
     DXGI_FORMAT psoFormat;
     ID3D12DescriptorHeap *rtvHeap, *srvHeap;
@@ -338,7 +339,8 @@ static const char g_hlsl[] =
     "float4 ps(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target\n"
     "{\n"
     "    // Each half of the screen shows the frame from halfMap (x scale and offset, y scale and offset; black outside\n"
-    "    // the frame): half SBS the whole frame at half the width, full SBS the 16:9 block in its middle (half_map).\n"
+    "    // the frame): half SBS the whole frame at half the width, full SBS the 16:9 block in its middle, or the whole\n"
+    "    // frame in photo mode (menus_half_map).\n"
     "    float x = (uv.x < 0.5 ? uv.x : uv.x - 0.5) * halfMap.x + halfMap.y;\n"
     "    float y = uv.y * halfMap.z + halfMap.w;\n"
     "    if (y < 0 || y > 1) return float4(0, 0, 0, 1);\n"
@@ -624,22 +626,31 @@ static ID3D12Resource *current_back_buffer(IDXGISwapChain *sc, UINT *index)
 // outside the frame). Half SBS: the whole frame squeezed. Full SBS: the game draws menus and loading screens in a 16:9
 // block in the middle of so wide a window; a half at least that wide shows the frame's middle half 1:1 (the block,
 // and the game's black bars beside it in a window wider than two 16:9 eyes), a narrower half shows the whole block
-// scaled down to its width, with black bars above and below. Logged when it changes.
+// scaled down to its width, with black bars above and below. Photo mode in full SBS (framegen_photo_mode) isn't kept in
+// that block: its picture and key hints fill the whole window, so each half shows the whole frame fitted to its width
+// (half the half's height, black bars above and below). Logged when it changes.
 void menus_half_map(unsigned width, unsigned height, float map[4])
 {
     int full = framegen_full_sbs(width, height);
+    int photo = full && framegen_photo_mode();
     float block = full && width ? 16.0f / 9.0f * (float)height / (float)width : 1.0f; // the block's share of the width
     if (!full) {
         map[0] = 2.0f, map[1] = 0.0f, map[2] = 1.0f, map[3] = 0.0f;
+    } else if (photo) {
+        map[0] = 2.0f, map[1] = 0.0f, map[2] = 2.0f, map[3] = -0.5f;
     } else if (block <= 0.5f) {
         map[0] = 1.0f, map[1] = 0.25f, map[2] = 1.0f, map[3] = 0.0f;
     } else {
         map[0] = 2.0f * block, map[1] = 0.5f - 0.5f * block, map[2] = 2.0f * block, map[3] = 0.5f - block;
     }
-    int key = full ? 2 + (int)(block * 1000.0f + 0.5f) : 1;
+    int key = photo ? -1 - (int)(width + 65536u * height) : full ? 2 + (int)(block * 1000.0f + 0.5f) : 1;
     if (key != g.fullLogged) {
         g.fullLogged = key;
         if (!full) mlog("half side by side: each half shows the whole flat frame squeezed");
+        else if (photo)
+            mlog("full side by side (%ux%u), photo mode: each half shows the whole frame at half size, with bars above and "
+                 "below",
+                 width, height);
         else if (block <= 0.5f) mlog("full side by side (%ux%u): each half shows the middle of the flat frame 1:1", width, height);
         else
             mlog("full side by side (%ux%u): each half shows the frame's middle 16:9 block at %.0f%% of its size, with bars "
