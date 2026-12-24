@@ -24,6 +24,8 @@ void menus_notice(int on) { (void)on; }
 static long long f_gameFrame;
 static unsigned f_winW, f_winH;
 long long menus_game_frame(void) { return f_gameFrame; }
+static int f_flatFrame; // the menu squeeze saw the game's last frame drawn flat (a menu)
+int menus_flat_frame(void) { return f_flatFrame; }
 int menus_window_size(unsigned *width, unsigned *height)
 {
     *width = f_winW;
@@ -31,8 +33,10 @@ int menus_window_size(unsigned *width, unsigned *height)
     return f_winW && f_winH;
 }
 
+static int ft_relayoutLevel; // the level of the last "laying it out again" line
 void plugin_log(int level, const char *fmt, ...)
 {
+    if (strstr(fmt, "laying it out again")) ft_relayoutLevel = level;
     size_t n = strlen(ft_log);
     if (n + 2 >= sizeof(ft_log)) return;
     va_list ap;
@@ -3513,6 +3517,7 @@ static void hd_begin(void)
     *(void **)(f_layerHud + LAYER_TARGET) = f_stereoSetting; // any pointer: the layer's target
     f_resizes = f_targets = f_maps = 0;
     f_lastTick = NULL;
+    f_flatFrame = 0;
 }
 
 static LayerTick tick_of(float w, float h) { LayerTick t = { (void *)1, f_gameView, { w, h }, 0, { 0 } }; return t; }
@@ -3635,6 +3640,100 @@ TEST(the_hud_keeps_the_windows_layout_in_half_sbs_or_2d)
     hook_layer_resize(f_layerHud, 5120, 1440);
     CHECK_EQ_INT(f_lastWidth, 5120);
     CHECK(strstr(ft_log, "hud: couldn't find the 3D Mode setting") != NULL);
+}
+
+TEST(the_hud_keeps_the_windows_layout_in_a_flat_frame)
+{
+    // A menu is drawn flat, once over the whole window, and each eye shows its middle: a popup in a layer laid out one
+    // eye wide sat in the window's left half, half outside it.
+    hd_begin();
+    f_flatFrame = 1;
+    hook_layer_resize(f_layerHud, 5120, 1440);
+    CHECK_EQ_INT(f_lastWidth, 5120);
+    CHECK_EQ_INT((int)hud.oneEye, 0);
+    CHECK(strstr(ft_log, "laid out at 5120x1440 (the window's: a flat frame, such as a menu)") != NULL);
+    hook_layer_target(f_layerHud, 5120, 1440, f_stereoSetting);
+    CHECK_EQ_INT(f_lastWidth, 5120);
+    hook_layer_resize(f_layerMenu, 5120, 1440); // not drawn per eye: as before
+    CHECK_EQ_INT(f_lastWidth, 5120);
+    f_flatFrame = 0;                             // back in the 3D world
+    hook_layer_resize(f_layerHud, 5120, 1440);
+    CHECK_EQ_INT(f_lastWidth, 2560);
+    CHECK_EQ_INT((int)hud.oneEye, 1);
+}
+
+TEST(a_hud_tick_lays_the_layer_out_for_the_window_while_a_menu_is_open_and_one_eye_wide_after)
+{
+    hd_begin();
+    LayerTick t = tick_of(5120.0f, 1440.0f);
+    hook_layer_tick(f_layerHud, &t, NULL); // 3D gameplay: one eye wide
+    CHECK_NEAR(((float *)(f_layerHud + LAYER_SIZE))[0], 2560.0f, 0);
+    CHECK_EQ_INT(f_resizes, 1);
+    f_flatFrame = 1;                       // a menu opens
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 2);
+    CHECK_EQ_INT(f_targets, 2);
+    CHECK_NEAR(((float *)(f_layerHud + LAYER_SIZE))[0], 5120.0f, 0);
+    CHECK(f_lastTick == &t);               // ticked with the window's size, as the game has it
+    hook_layer_tick(f_layerHud, &t, NULL); // still in the menu: nothing to do
+    CHECK_EQ_INT(f_resizes, 2);
+    f_flatFrame = 0;                       // closed
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 3);
+    CHECK_NEAR(((float *)(f_layerHud + LAYER_SIZE))[0], 2560.0f, 0);
+    CHECK(f_lastTick != &t);               // its own size again
+}
+
+TEST(a_relayout_is_logged_at_level_2_only_for_a_menu_opening_or_closing)
+{
+    hd_begin();
+    LayerTick t = tick_of(5120.0f, 1440.0f);
+    ft_relayoutLevel = 0;
+    hook_layer_tick(f_layerHud, &t, NULL); // first seen in full SBS with 3D Mode on: one eye wide
+    CHECK_EQ_INT(f_resizes, 1);
+    CHECK_EQ_INT(ft_relayoutLevel, 1);
+    f_flatFrame = 1;                       // a menu opens
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 2);
+    CHECK_EQ_INT(ft_relayoutLevel, 2);
+    f_flatFrame = 0;                       // closed
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 3);
+    CHECK_EQ_INT(ft_relayoutLevel, 2);
+    f_stereoSetting[BOOL_SETTING_VALUE] = 0; // 3D Mode off
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 4);
+    CHECK_EQ_INT(ft_relayoutLevel, 1);
+    f_stereoSetting[BOOL_SETTING_VALUE] = 1; // and on again: not a menu
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 5);
+    CHECK_EQ_INT(ft_relayoutLevel, 1);
+    // Laid out by the game itself in between (here: for half SBS, then full SBS again): as the game had it.
+    framegen_set_output(OUTPUT_HALF_SBS);
+    hook_layer_resize(f_layerHud, 5120, 1440);
+    framegen_set_output(OUTPUT_SBS);
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(ft_relayoutLevel, 1);
+}
+
+// A resize that sees a menu open while it runs (the flat frame is noted on the render thread meanwhile).
+static int64_t resize_as_a_menu_opens(uint8_t *layer, int32_t w, int32_t h)
+{
+    f_flatFrame = 1;
+    return fake_resize_orig(layer, w, h);
+}
+
+TEST(a_relayout_decides_the_width_once_for_the_resize_and_the_target)
+{
+    hd_begin();
+    hud.resizeOrig = resize_as_a_menu_opens;
+    LayerTick t = tick_of(5120.0f, 1440.0f);
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 1);
+    CHECK_EQ_INT(f_targets, 1);
+    CHECK_EQ_INT(f_lastWidth, 2560); // the target got the resize's width, not the menu's
+    CHECK_NEAR(((float *)(f_layerHud + LAYER_SIZE))[0], 2560.0f, 0);
+    CHECK(hud.stuck[0].layer == NULL);
 }
 
 TEST(a_hud_tick_lays_the_layer_out_again_when_that_should_change)
@@ -3921,6 +4020,32 @@ TEST(a_block_left_alone_while_one_eye_wide_says_why_once)
     map_block();
     canvas_map();
     CHECK(strstr(ft_log, "not widened") == NULL);
+}
+
+TEST(an_eye_canvas_camera_follows_the_layout_not_the_last_frame)
+{
+    // A menu's first flat frame can be noted while a 3D frame laid out one eye wide is still being drawn.
+    hd_begin();
+    hud.oneEye = 1;
+    f_flatFrame = 1;
+    const float *b = ink_block(5120.0f, 1440.0f, 1);
+    map_block();
+    CHECK_EQ_INT(f_maps, 1);
+    CHECK_NEAR(b[0], 4.0f / 5120.0f, 1e-9); // widened
+    hud.oneEye = 0;                         // laid out over the window: as it is
+    b = ink_block(5120.0f, 1440.0f, 1);
+    map_block();
+    CHECK_NEAR(b[0], 2.0f / 5120.0f, 1e-9);
+    // The same through the canvas constants builder (2.51's UI passes).
+    hud.oneEye = 1;
+    b = ink_block(5120.0f, 1440.0f, 2);
+    canvas_map();
+    CHECK_EQ_INT(f_maps, 3);
+    CHECK_NEAR(b[0], 4.0f / 5120.0f, 1e-9);
+    hud.oneEye = 0;
+    b = ink_block(5120.0f, 1440.0f, 2);
+    canvas_map();
+    CHECK_NEAR(b[0], 2.0f / 5120.0f, 1e-9);
 }
 
 TEST(other_constant_blocks_are_mapped_as_they_are)

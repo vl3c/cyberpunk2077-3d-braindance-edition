@@ -79,6 +79,11 @@ int framegen_photo_mode(void);
 // map[3] in 0..1 frame coordinates, black outside. For braindance3d_menus.c's squeeze and the tests.
 void menus_half_map(unsigned width, unsigned height, float map[4]);
 
+// Whether the game's last frame was drawn flat (a menu, the map, a loading screen), as the menu squeeze's detection saw
+// it: 0 while it can't tell ([Menus] Squeeze isn't auto, or the stand-in's counters weren't found). For
+// braindance3d_framegen.c's HUD layout in a full SBS window.
+int menus_flat_frame(void);
+
 // The game frames presented so far (GpuApi::Present calls), for braindance3d_framegen.c.
 long long menus_game_frame(void);
 

@@ -409,6 +409,24 @@ TEST(a_menu_is_open_on_a_flat_frame_in_3d_mode_once_the_counters_are_found)
     CHECK(!menu_open());
 }
 
+TEST(a_flat_frame_is_told_to_the_hud_only_while_detection_runs)
+{
+    mt_begin();
+    stereo_frame();
+    CHECK(!menus_flat_frame());
+    menu_frame();
+    CHECK(menus_flat_frame());
+    map_frame();
+    CHECK(menus_flat_frame());
+    g.failed = 1;              // the squeeze failed: detection goes on, a flat frame is still flat
+    CHECK(menus_flat_frame());
+    g.mode = MODE_ON;          // the test mode doesn't detect: can't tell
+    CHECK(!menus_flat_frame());
+    g.mode = MODE_AUTO;
+    g.deviceCalls = NULL;      // no counters: can't tell
+    CHECK(!menus_flat_frame());
+}
+
 TEST(set_stereo_logs_only_changes)
 {
     mt_begin();
