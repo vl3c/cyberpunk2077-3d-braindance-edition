@@ -8,11 +8,12 @@
   generation in 3D now comes from a change of three bytes in the game's per-frame feature check while side by side is
   on (2.51 inlined the function that was hooked). 2.51 places the weapon's two eye cameras itself, so the weapon's
   plane hook is gone. Tested on 2.51 with automated in-game runs in half SBS (1920x1080) and full SBS (2560x720).
-- The settings ini no longer has `[Stereo] WeaponDistance`: it has no effect in 2.51.
+- The settings ini no longer has `[Stereo] WeaponDistance`: it has no effect in 2.51. With nothing left in it to
+  change live, the settings ini is read only at start; Mod Settings' `user.ini` is still read again when it changes.
 - Photo mode in full SBS: each eye shows the whole picture with photo mode's key hints, fitted to the eye's width with
   black bars above and below. Before, each eye showed only the middle 16:9 part, as for menus, which cut off the key
   hints at the sides and a quarter of the photo on each side. Half SBS is unchanged.
-- README, Nexus page, settings ini and TECHNICAL.md: 3D Mode needs the game's Monitor setting at 1, the Windows main
+- README and Nexus page: RED4ext 1.32 or newer. README, Nexus page, settings ini and TECHNICAL.md: 3D Mode needs the game's Monitor setting at 1, the Windows main
   display. The game checks for Monitor 1 before it offers 3D Mode, also on the 3D monitor it was made for. Glasses or
   a headset display on Monitor 2 or higher must be made the Windows main display.
 - Full SBS: menus keep the game's own layout for the HUD and notification layers, so the quantity picker (crafting,
