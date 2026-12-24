@@ -3736,7 +3736,69 @@ TEST(an_eye_canvas_camera_maps_half_the_canvas_to_the_eye)
     CHECK_NEAR(b[16], 0.5f, 0);
     CHECK_NEAR(b[INK_CAMERA_CANVAS], 5120.0f, 0);
     CHECK_NEAR(*(const float *)((const uint8_t *)b + 848), 0.065f, 0);
-    CHECK(strstr(ft_log, "hud: first eye canvas camera widened (right eye, canvas 5120x1440, 5 copies of its matrix)") != NULL);
+    CHECK(strstr(ft_log, "hud: first eye canvas camera widened (right eye, canvas 5120x1440, the builder's field "
+                         "5120x1440, 5 copies of its matrix)") != NULL);
+}
+
+// The block as the builder may have it for an eye's UI pass: the canvas matrix over the window, whatever the builder's
+// own canvas field holds (the size of the target it draws into, which may be one eye's), and whatever the z row is.
+TEST(the_canvas_is_the_matrixs_own_whatever_the_builders_field_says)
+{
+    hd_begin();
+    hud.oneEye = 1;
+    float *b = ink_block(5120.0f, 1440.0f, 1);
+    b[INK_CAMERA_CANVAS] = 2560.0f; // one eye's target
+    const int at[5] = { 0, 32, 48, 64, 112 };
+    for (int i = 0; i < 5; i++) { b[at[i] + 10] = 0.0f; b[at[i] + 11] = 0.5f; } // a z of 0.5
+    map_block();
+    for (int i = 0; i < 5; i++) {
+        const float *m = b + at[i];
+        CHECK_NEAR(m[0] * 2560.0f + m[3], 1.0f, 1e-5); // one eye wide fills the eye
+        CHECK_NEAR(m[11], 0.5f, 0);
+    }
+    CHECK(strstr(ft_log, "canvas 5120x1440, the builder's field 2560x1440") != NULL);
+    // y up instead of down: the same canvas
+    b = ink_block(5120.0f, 1440.0f, 2);
+    for (int i = 0; i < 5; i++) { b[at[i] + 5] = 2.0f / 1440.0f; b[at[i] + 7] = -1.0f; }
+    map_block();
+    CHECK_NEAR(b[0] * 2560.0f + b[3], 1.0f, 1e-5);
+    CHECK_NEAR(b[5], 2.0f / 1440.0f, 0);
+}
+
+TEST(a_block_left_alone_while_one_eye_wide_says_why_once)
+{
+    hd_begin();
+    hud.oneEye = 1;
+    ink_block(5120.0f, 1440.0f, 0); // an eye kind that isn't one
+    map_block();
+    map_block();
+    CHECK(strstr(ft_log, "hud: a canvas camera block (canvas 5120x1440, the builder's field 5120x1440) has eye 0, not 1 or "
+                         "2: not widened") != NULL);
+    const char *first = strstr(ft_log, "has eye 0");
+    CHECK(first && !strstr(first + 1, "has eye 0")); // once
+    ink_block(1920.0f, 1080.0f, 1); // a 16:9 canvas
+    map_block();
+    CHECK(strstr(ft_log, "hud: an eye's canvas camera block (left eye) has a 1920x1080 canvas (the builder's field "
+                         "1920x1080), not a full SBS window with 3D Mode on: not widened") != NULL);
+    hook_cb_map(frame_buffer(), F_RDX, 0, 0x100, hud.mapReturn);
+    CHECK(strstr(ft_log, "hud: the camera constants builder mapped no block of its own here") != NULL);
+    // A world camera: counted, not logged on its own; with none widened, the counts after a while.
+    float *b = ink_block(5120.0f, 1440.0f, 1);
+    b[1] = 0.1f;
+    for (int i = 0; i < MAP_SUMMARY_AFTER; i++) map_block();
+    CHECK(strstr(ft_log, "of the camera constants builder's blocks seen while the HUD is one eye wide, none widened: "
+                         "1996 not a canvas camera") != NULL);
+    // Another caller's 0x360-byte map: said once.
+    hook_cb_map(frame_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn + 1);
+    hook_cb_map(frame_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn + 2);
+    first = strstr(ft_log, "a 0x360-byte map called from");
+    CHECK(first && !strstr(first + 1, "a 0x360-byte map called from"));
+    // The HUD laid out over the window: nothing is said.
+    hd_begin();
+    hud.oneEye = 0;
+    ink_block(5120.0f, 1440.0f, 0);
+    map_block();
+    CHECK(strstr(ft_log, "not widened") == NULL);
 }
 
 TEST(other_constant_blocks_are_mapped_as_they_are)
