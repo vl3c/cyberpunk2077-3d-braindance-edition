@@ -3338,8 +3338,9 @@ static uint8_t f_constsCode[CAMERA_CONSTS_SIZE], f_canvasCode[CANVAS_CONSTS_SIZE
 #define AT_CANVAS_MATRIX_W 0xE7
 #define AT_CANVAS_ROW 0x12A
 #define AT_CANVAS_ARGS 0x1D9
-#define AT_CANVAS_SIZE 0x1FD
-#define AT_CANVAS_UPLOAD 0x27C
+#define AT_CANVAS_SIZE 0x1FD      // in the arguments' pattern
+#define AT_CANVAS_UPLOAD (AT_CANVAS_ARGS + 73) // right after it
+#define AT_CANVAS_EYE (AT_CANVAS_UPLOAD + 0x5A) // the eye kind's store, in it
 #define AT_CANVAS_COPY 0x28D
 static void *f_gameView[2] = { (void *)1, (void *)2 }; // the UI view a tick comes with
 static _Alignas(16) uint8_t f_stereoSetting[0x80];  // the 3D Mode setting
@@ -3432,7 +3433,6 @@ static void fake_hud_game(void)
     put(f_canvasCode + AT_CANVAS_MATRIX_W, AOB_CANVAS_MATRIX_W);
     put(f_canvasCode + AT_CANVAS_ROW, AOB_CANVAS_ROW);
     put(f_canvasCode + AT_CANVAS_ARGS, AOB_CANVAS_ARGS);
-    put(f_canvasCode + AT_CANVAS_SIZE, AOB_CANVAS_SIZE);
     put_rel32(put(f_canvasCode + AT_CANVAS_UPLOAD, AOB_CANVAS_UPLOAD) + 4, f_mapCode);
     put(f_canvasCode + AT_CANVAS_COPY, AOB_CANVAS_COPY);
 }
@@ -3496,9 +3496,13 @@ TEST(check_hud_finds_its_functions_or_says_why_not)
         { f_canvasCode + AT_CANVAS_MATRIX + 4, 0xC2, "hud: the canvas constants: the canvas matrix isn't built where" },
         { f_canvasCode + AT_CANVAS_ROW + 4, 0x30, "hud: the canvas constants: the canvas matrix isn't built where" },
         { f_canvasCode + AT_CANVAS_SIZE + 3, 0x20, "hud: the canvas constants: the canvas size isn't stored where" },
+        { f_canvasCode + AT_CANVAS_MATRIX_W + 4, 0xD1, "hud: the canvas constants: the canvas matrix isn't built where" },
         { f_canvasCode + AT_CANVAS_ARGS + 2, 0x61, "hud: the canvas constants: the canvas block isn't mapped where" },
-        { f_canvasCode + AT_CANVAS_UPLOAD + 2, 0x70, "hud: the canvas constants: the canvas block isn't mapped where" },
-        { f_canvasCode + AT_CANVAS_UPLOAD + 13, 0x00, "hud: the canvas constants: the canvas block isn't mapped where" },
+        { f_canvasCode + AT_CANVAS_ARGS + 32, 0x10, "hud: the canvas constants: the canvas block isn't mapped where" },
+        { f_canvasCode + AT_CANVAS_UPLOAD + 3, 0x8D, "hud: the canvas constants: the canvas block isn't mapped where" },
+        { f_canvasCode + AT_CANVAS_EYE + 2, 0x70, "hud: the canvas constants: the canvas block isn't mapped where" },
+        { f_canvasCode + AT_CANVAS_UPLOAD + aob_len(AOB_CANVAS_UPLOAD), 0x00,
+          "hud: the canvas constants: the canvas block isn't mapped where" }, // the call goes somewhere else
         { f_canvasCode + AT_CANVAS_COPY + 13, 0x30, "hud: the canvas constants: the block isn't copied from where" },
     };
     for (int k = 0; k < (int)(sizeof(cases) / sizeof(cases[0])); k++) {
@@ -3849,11 +3853,11 @@ TEST(the_canvas_builders_eye_block_is_widened_too)
     }
     CHECK(strstr(ft_log, "hud: first eye canvas camera widened (left eye, from the canvas constants builder, canvas "
                          "2560x720, the builder's field 2560x720, 5 copies of its matrix)") != NULL);
-    // Its flat passes (eye kind 0) aren't.
+    // Its flat passes (eye kind 0) aren't, and once one was widened, that isn't news.
     b = ink_block(2560.0f, 720.0f, 0);
     hook_cb_map(canvas_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.canvasReturn);
     CHECK_NEAR(b[0], 2.0f / 2560.0f, 0);
-    CHECK(strstr(ft_log, "has eye 0, not 1 or 2: not widened") != NULL);
+    CHECK(strstr(ft_log, "has eye 0") == NULL);
     // The canvas builder's map isn't another caller.
     CHECK(strstr(ft_log, "a 0x360-byte map called from") == NULL);
 }
@@ -3883,40 +3887,61 @@ TEST(the_canvas_is_the_matrixs_own_whatever_the_builders_field_says)
     CHECK_NEAR(b[5], 2.0f / 1440.0f, 0);
 }
 
+static void *canvas_map(void) { return hook_cb_map(canvas_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.canvasReturn); }
+
 TEST(a_block_left_alone_while_one_eye_wide_says_why_once)
 {
     hd_begin();
     hud.oneEye = 1;
-    ink_block(5120.0f, 1440.0f, 0); // an eye kind that isn't one
+    // Eye 0: the canvas builder's only (once), for a full SBS canvas; the camera builder's isn't news.
+    ink_block(5120.0f, 1440.0f, 0);
     map_block();
-    map_block();
-    CHECK(strstr(ft_log, "hud: a canvas camera block (canvas 5120x1440, the builder's field 5120x1440) has eye 0, not 1 or "
-                         "2: not widened") != NULL);
+    CHECK(strstr(ft_log, "has eye 0") == NULL);
+    canvas_map();
+    canvas_map();
+    CHECK(strstr(ft_log, "hud: a canvas camera block from the canvas constants builder (canvas 5120x1440, the builder's "
+                         "field 5120x1440) has eye 0, not 1 or 2, and none was widened yet: not widened") != NULL);
     const char *first = strstr(ft_log, "has eye 0");
     CHECK(first && !strstr(first + 1, "has eye 0")); // once
-    ink_block(1920.0f, 1080.0f, 1); // a 16:9 canvas
+    hd_begin();
+    hud.oneEye = 1;
+    ink_block(1920.0f, 1080.0f, 0); // a 16:9 canvas: not a HUD pass that should have been widened
+    canvas_map();
+    CHECK(strstr(ft_log, "has eye 0") == NULL);
+    // Another canvas, and no block: per builder, naming it.
+    ink_block(1920.0f, 1080.0f, 1);
     map_block();
-    CHECK(strstr(ft_log, "hud: an eye's canvas camera block (left eye) has a 1920x1080 canvas (the builder's field "
-                         "1920x1080), not a full SBS window with 3D Mode on: not widened") != NULL);
-    hook_cb_map(frame_buffer(), F_RDX, 0, 0x100, hud.mapReturn);
-    CHECK(strstr(ft_log, "hud: a constants builder mapped no block of its own here") != NULL);
-    // A world camera: counted, not logged on its own; with none widened, the counts after a while.
+    canvas_map();
+    CHECK(strstr(ft_log, "hud: an eye's canvas camera block from the camera constants builder (left eye) has a 1920x1080 "
+                         "canvas (the builder's field 1920x1080), not a full SBS window with 3D Mode on: not widened"));
+    CHECK(strstr(ft_log, "hud: an eye's canvas camera block from the canvas constants builder (left eye) has a 1920x1080 "
+                         "canvas (the builder's field 1920x1080), not a full SBS window with 3D Mode on: not widened"));
+    hook_cb_map(canvas_buffer(), F_RDX, 0, 0x100, hud.canvasReturn);
+    CHECK(strstr(ft_log, "hud: the canvas constants builder mapped no block of its own here: not widened") != NULL);
+    // World cameras: not logged; the camera builder's aren't counted, the canvas builder's are.
     float *b = ink_block(5120.0f, 1440.0f, 1);
     b[1] = 0.1f;
     for (int i = 0; i < MAP_SUMMARY_AFTER; i++) map_block();
-    CHECK(strstr(ft_log, "of the camera and canvas constants builders' blocks seen while the HUD is one eye wide, none "
-                         "widened: "
-                         "1996 not a canvas camera") != NULL);
+    CHECK(strstr(ft_log, "blocks seen while") == NULL);
+    for (int i = 0; i < MAP_SUMMARY_AFTER - 4; i++) canvas_map();
+    CHECK(strstr(ft_log, "blocks seen while") == NULL);
+    // The 2000th is another kind: the counts, with the last world camera's row, not this block's.
+    ink_block(1920.0f, 1080.0f, 2);
+    canvas_map();
+    CHECK(strstr(ft_log, "hud: 2000 of the canvas constants builder's blocks seen while the HUD is one eye wide, none "
+                         "widened: 1996 not a canvas camera (the last's first row 0.000390625 0.1 0 -1, eye 1), 1 with "
+                         "another eye, 2 not a full SBS canvas, 1 without a block") != NULL);
     // Another caller's 0x360-byte map: said once.
     hook_cb_map(frame_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn + 1);
     hook_cb_map(frame_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn + 2);
     first = strstr(ft_log, "a 0x360-byte map called from");
     CHECK(first && !strstr(first + 1, "a 0x360-byte map called from"));
-    // The HUD laid out over the window: nothing is said.
+    // The HUD laid out over the window: nothing is said.    // The HUD laid out over the window: nothing is said.
     hd_begin();
     hud.oneEye = 0;
     ink_block(5120.0f, 1440.0f, 0);
     map_block();
+    canvas_map();
     CHECK(strstr(ft_log, "not widened") == NULL);
 }
 
