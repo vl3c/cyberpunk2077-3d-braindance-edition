@@ -3338,9 +3338,16 @@ TEST(the_layer_tick_notes_whether_photo_modes_layer_is_up)
     CHECK_EQ_INT(framegen_loading_flat(), 0); // not a loading screen: the frame's stereo is left alone
     f_gameFrame += LOADING_TICK_FRAMES - 1;
     CHECK_EQ_INT(framegen_photo_mode(), 1); // a frame or two without a tick
+    tick_layer(f_layerMenu, 1); // still up: nothing logged
+    CHECK(strstr(ft_log, "photo mode: its layer is gone") == NULL);
     f_gameFrame += 2;
-    CHECK_EQ_INT(framegen_photo_mode(), 0); // not ticked any more: gone
-    tick_layer(f_layerPhoto, 1);
+    CHECK_EQ_INT(framegen_photo_mode(), 0); // not ticked any more (ink stops ticking it when photo mode closes): gone
+    tick_layer(f_layerMenu, 1); // logged from another layer's tick
+    CHECK(strstr(ft_log, "photo mode: its layer is gone (not ticked for 30 game frames") != NULL);
+    CHECK_EQ_INT(loading.photoUp, 0);
+    const char *first = strstr(ft_log, "photo mode: its layer is up");
+    tick_layer(f_layerPhoto, 1); // opened again: logged again
+    CHECK(first && strstr(first + 1, "photo mode: its layer is up") != NULL);
     CHECK_EQ_INT(framegen_photo_mode(), 1);
     tick_layer(f_layerPhoto, 0); // closed: gone at once
     CHECK_EQ_INT(framegen_photo_mode(), 0);

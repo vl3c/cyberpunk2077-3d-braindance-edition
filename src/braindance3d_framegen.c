@@ -1353,13 +1353,19 @@ static int loading_up(void) { return layer_up(loading.upFrame); }
 static int64_t hud_tick(uint8_t *layer, const LayerTick *tick, void *jobs);
 static void settings_tick(void);
 
-// Notes whether the loading layer or photo mode's layer is up, each time ink ticks it. A layer drawn per eye goes to
+// Notes whether the loading layer or photo mode's layer is up, each time ink ticks it. ink stops ticking photo mode's
+// layer when photo mode closes, so it is gone once LOADING_TICK_FRAMES game frames pass without a tick: logged from the
+// next tick of another layer (framegen_photo_mode goes by the frames, not by this). A layer drawn per eye goes to
 // hud_tick. Also checks the settings files once a second (settings_tick), so Output switches in menus too and without
 // the Fixed 3D hooks.
 HOOK int64_t hook_layer_tick(uint8_t *layer, const LayerTick *tick, void *jobs)
 {
     settings_tick();
     int kind = layer ? layer_kind(layer) : 0;
+    if (kind != LAYER_PHOTO && loading.photoUp && !layer_up(loading.photoFrame) &&
+        InterlockedExchange(&loading.photoUp, 0))
+        plugin_log(1, "photo mode: its layer is gone (not ticked for %d game frames, game frame %lld)",
+                   LOADING_TICK_FRAMES, (long long)menus_game_frame());
     if (kind == LAYER_LOADING) {
         LONG active = layer[LAYER_ACTIVE] != 0;
         InterlockedExchange64(&loading.upFrame, active ? menus_game_frame() + 1 : 0);
