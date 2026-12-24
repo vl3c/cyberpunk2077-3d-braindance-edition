@@ -7,6 +7,10 @@
 - README, Nexus page, settings ini and TECHNICAL.md: 3D Mode needs the game's Monitor setting at 1, the Windows main
   display. The game checks for Monitor 1 before it offers 3D Mode, also on the 3D monitor it was made for. Glasses or
   a headset display on Monitor 2 or higher must be made the Windows main display.
+- Full SBS: menus keep the game's own layout for the HUD and notification layers, so the quantity picker (crafting,
+  buying) is no longer pushed to the left edge and half hidden. The map's icons drifting while the map is dragged
+  is likely the same cause and likely fixed too. In the 3D world the HUD is laid out one eye wide as before. Not tested
+  in game. Needs the menu squeeze in auto mode (the default). Reported by a Nexus user with a 3D projector.
 - Fixed 3D: Screen size goes on past 100% (5 m), up to 200% (0.8 m), for real 3D screens such as a projector or a 3D
   TV a few metres away (150% is 2 m). The curve is the same, so a saved size keeps its distance. Not tested in game.
   Asked for by a Nexus user with a 135" projector. A size over 100% read by an older version falls back to 50%.

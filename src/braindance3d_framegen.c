@@ -122,9 +122,11 @@
 // the two are laid out one eye wide instead: the layer resize and the layer target (ink's own, slots 30 and 36) get
 // half the window's width for them, and the shared layer tick hands their controllers the layer's own size (world
 // markers need nothing more: the game camera that places them is built one eye wide by the camera build hook). The
-// layer tick also lays them out again when that should change (Output, 3D Mode), through the layer's own resize and
-// target slots, only while those are the hooked functions. The tick runs on the game's job threads, not where the game
-// itself resizes layers; the resize takes the layer's own lock, and this happens only when Output or 3D Mode changes.
+// layer tick also lays them out again when that should change (Output, 3D Mode, a menu opening or closing), through the
+// layer's own resize and target slots, only while those are the hooked functions. The tick runs on the game's job
+// threads, not where the game itself resizes layers; the resize takes the layer's own lock, and this happens only when
+// one of those changes. In a flat frame (a menu, the map, a loading screen: the menu squeeze's menus_flat_frame) the two
+// are drawn once over the whole window, so they keep the window's layout there, as the game has it.
 // And the canvas camera of each eye's UI pass, which maps the window's width to the eye's half (clip x = 2x / width -
 // 1), maps half of it there instead: it is changed where a constants builder uploads it. In 2.51 a builder maps the
 // constant buffer (the generic map), copies its 0x360-byte block in, then unmaps it; the hook on the map changes the
@@ -566,6 +568,8 @@ static struct {
     const void *resizeFn, *targetFn;             // the game's layer resize and target (what a layer's slots hold)
     volatile LONG on;                            // all three hooks are attached
     struct { const uint8_t *layer; DWORD tick; } stuck[4]; // per-eye layers whose layout didn't take, and when
+    struct { const uint8_t *volatile layer; volatile LONG eyes; } laid[4]; // per-eye layers and hud_eyes at their last
+                                                                            // layout (eyes_were; for the log)
     volatile LONG slotsLogged;
     uint8_t *volatile stereoVar;                 // the 3D Mode setting, NULL until found
     volatile LONG stereoSearched;
@@ -1451,22 +1455,48 @@ static int three_d_mode_on(void)
     return var && *(const volatile uint8_t *)(var + BOOL_SETTING_VALUE) != 0;
 }
 
-// Whether the per-eye layers of a window this size are laid out one eye wide: full SBS, with 3D Mode on.
-static int hud_one_eye(float width, float height) { return full_sbs_window(width, height) && three_d_mode_on(); }
+// Whether a window this size draws the per-eye layers once per eye in 3D frames: full SBS, with 3D Mode on.
+static int hud_eyes(float width, float height) { return full_sbs_window(width, height) && three_d_mode_on(); }
+
+// Whether the per-eye layers of a window this size are laid out one eye wide now: hud_eyes, and the game's last frame
+// was drawn in 3D. A flat frame (a menu, the map, a loading screen) draws them once over the whole window, which the
+// menu squeeze then shows the middle of in each eye: laid out one eye wide there, the game's popups (a quantity picker
+// in crafting or at a vendor, which the notifications layer holds) sat in the window's left half, half outside what
+// each eye sees (a Nexus user's report, 2026-12-01). Flat frames are the menu squeeze's (menus_flat_frame): with
+// [Menus] Squeeze not auto nothing tells them apart, and the layers stay one eye wide as before.
+static int hud_one_eye(float width, float height) { return hud_eyes(width, height) && !menus_flat_frame(); }
+
+// Whether full SBS with 3D Mode on (hud_eyes) held when this per-eye layer was last laid out: 1 or 0, -1 if it wasn't
+// seen yet (or there's no room to keep it). Keeps eyes for the next time. For the log only.
+static int eyes_were(const uint8_t *layer, int eyes)
+{
+    int at = -1;
+    for (int i = 0; i < 4 && at < 0; i++)
+        if (hud.laid[i].layer == layer) at = i;
+    int was = at >= 0 ? (int)hud.laid[at].eyes : -1;
+    for (int i = 0; i < 4 && at < 0; i++)
+        if (!hud.laid[i].layer && !InterlockedCompareExchangePointer((void *volatile *)&hud.laid[i].layer,
+                                                                      (void *)layer, NULL))
+            at = i;
+    if (at >= 0) InterlockedExchange(&hud.laid[at].eyes, eyes);
+    return was;
+}
 
 // The width a layer is laid out at: one eye's for a per-eye layer when hud_one_eye says so, else the window's. Logged
-// each time a per-eye layer is sized (when the window, its target, the output or 3D Mode changes, not every frame), but
-// not for a layer whose layout didn't take, which relayout retries once a second.
+// each time a per-eye layer is sized (when the window, its target, the output or 3D Mode changes, or a menu opens or
+// closes, not every frame), but not for a layer whose layout didn't take, which relayout retries once a second.
 static int32_t layer_width(uint8_t *layer, int32_t width, int32_t height, const char *how)
 {
     if (!hud.on || !layer || layer_kind(layer) != LAYER_PER_EYE) return width;
-    int wide = full_sbs_window((float)width, (float)height), on = wide && three_d_mode_on();
+    int wide = full_sbs_window((float)width, (float)height), eyes = wide && three_d_mode_on();
+    int on = eyes && !menus_flat_frame();
     InterlockedExchange(&hud.oneEye, on);
+    eyes_were(layer, eyes);
     for (int i = 0; i < 4; i++)
         if (hud.stuck[i].layer == layer) return on ? width / 2 : width; // retried quietly (relayout)
     if (!on) {
         plugin_log(1, "hud: per-eye layer %p %s %dx%d (the window's: %s)", (void *)layer, how, (int)width, (int)height,
-                   wide ? "3D Mode is off" : "not full SBS");
+                   !wide ? "not full SBS" : !eyes ? "3D Mode is off" : "a flat frame, such as a menu");
         return width;
     }
     plugin_log(1, "hud: per-eye layer %p %s %dx%d, one eye of the %dx%d window", (void *)layer, how, (int)(width / 2),
@@ -1484,19 +1514,28 @@ HOOK int64_t hook_layer_target(uint8_t *layer, int32_t width, int32_t height, vo
     return hud.targetOrig(layer, layer_width(layer, width, height, "drawn into its target at"), height, target);
 }
 
-// Lays a per-eye layer out again for this window (through its own resize and target, so the hooks pick the width), when
-// its width is the other of the window's and one eye's. A layout that doesn't take isn't tried again for a while.
+// Lays a per-eye layer out again for this window, when its width is the other of the window's and one eye's: through
+// the originals of its own resize and target (only while its slots hold the hooked functions), with the width decided
+// here once, so a menu opening or closing between the two calls can't leave them at different widths. A layout that
+// doesn't take isn't tried again for a while. Logged at level 1, or 2 when only the flat or 3D frame changed (a menu
+// opening or closing: full SBS with 3D Mode on held at the layer's last layout too), which is twice per menu; an
+// Output switch into full SBS or 3D Mode turned on is level 1.
 static void relayout(uint8_t *layer, float width, float height)
 {
     const volatile float *own = (const volatile float *)(layer + LAYER_SIZE);
-    int have = (int)own[0], wanted = hud_one_eye(width, height) ? (int)width / 2 : (int)width;
-    if (have == wanted || !(own[1] == height) || (have != (int)width && have != (int)width / 2)) return;
-    DWORD now = GetTickCount();
+    int eyes = hud_eyes(width, height), one = hud_one_eye(width, height);
+    int have = (int)own[0], wanted = one ? (int)width / 2 : (int)width;
     int slot = -1, empty = -1;
     for (int i = 0; i < 4; i++) {
         if (hud.stuck[i].layer == layer) slot = i;
         else if (!hud.stuck[i].layer && empty < 0) empty = i;
     }
+    if (have == wanted) {
+        if (slot >= 0) hud.stuck[slot].layer = NULL; // laid out right by the game itself: no longer stuck
+        return;
+    }
+    if (!(own[1] == height) || (have != (int)width && have != (int)width / 2)) return;
+    DWORD now = GetTickCount();
     if (slot >= 0 && now - hud.stuck[slot].tick < HUD_RELAYOUT_MS) return;
     void *const *slots = *(void *const *const *)layer;
     if (slots[LAYER_SLOT_RESIZE] != hud.resizeFn) {
@@ -1506,11 +1545,15 @@ static void relayout(uint8_t *layer, float width, float height)
         return;
     }
     void *target = slots[LAYER_SLOT_TARGET] == hud.targetFn ? *(void *const *)(layer + LAYER_TARGET) : NULL;
+    int was = eyes_were(layer, eyes);
     if (slot < 0)
-        plugin_log(1, "hud: per-eye layer %p is %d wide, should be %d: laying it out again%s", (void *)layer, have,
-                   wanted, target ? " (and its target)" : "");
-    ((LayerResizeFn)slots[LAYER_SLOT_RESIZE])(layer, (int32_t)width, (int32_t)height);
-    if (target) ((LayerTargetFn)slots[LAYER_SLOT_TARGET])(layer, (int32_t)width, (int32_t)height, target);
+        plugin_log(eyes && was == 1 ? 2 : 1, "hud: per-eye layer %p is %d wide, should be %d (%s): laying it out again%s",
+                   (void *)layer, have, wanted,
+                   one ? "one eye" : eyes ? "the window's: a flat frame, such as a menu" : "the window's",
+                   target ? " (and its target)" : "");
+    InterlockedExchange(&hud.oneEye, one);
+    hud.resizeOrig(layer, (int32_t)wanted, (int32_t)height);
+    if (target) hud.targetOrig(layer, (int32_t)wanted, (int32_t)height, target);
     if ((int)own[0] == wanted) {
         if (slot >= 0) hud.stuck[slot].layer = NULL;
         return;
@@ -1531,7 +1574,9 @@ static int64_t hud_tick(uint8_t *layer, const LayerTick *tick, void *jobs)
     if (w > 0.0f && h > 0.0f) relayout(layer, w, h);
     const volatile float *own = (const volatile float *)(layer + LAYER_SIZE);
     float ow = own[0], oh = own[1];
-    if (ow > 0.0f && oh == h && fabsf(w - 2.0f * ow) <= 2.0f) {
+    int oneEye = ow > 0.0f && oh == h && fabsf(w - 2.0f * ow) <= 2.0f;
+    InterlockedExchange(&hud.oneEye, oneEye); // the canvas widening follows the layer's real layout
+    if (oneEye) {
         LayerTick one = *tick;
         one.size[0] = ow;
         return loading.tickOrig(layer, &one, jobs);
@@ -1614,10 +1659,15 @@ static void map_rejected(int why, int canvas, const float *p, int32_t eye, float
 // The constant buffer map: when the camera or the canvas constants builder maps its buffer (the call's return address
 // says which), its block, on its stack (CONSTS_ or CANVAS_BLOCK_FROM_BUFFER below the buffer handle) and copied in
 // right after the map, is changed first if it's an eye's ink canvas camera in a full SBS window while the per-eye
-// layers are laid out one eye wide (widen_canvas, in place: the builder doesn't read the block again). Every other map goes on as it is, with all four arguments as the caller passed them. ret is the caller's
-// return address, a fifth argument from bd3d_thunk_cb_map. If another plugin hooks the map after this one, its detour
-// is the caller this sees, so the filter never matches and the HUD's canvas isn't widened (the HUD stays squashed in
-// full SBS; nothing else changes).
+// layers are laid out one eye wide (widen_canvas, in place: the builder doesn't read the block again). Every other map
+// goes on as it is, with all four arguments as the caller passed them. ret is the caller's return address, a fifth
+// argument from bd3d_thunk_cb_map. If another plugin hooks the map after this one, its detour is the caller this sees,
+// so the filter never matches and the HUD's canvas isn't widened (the HUD stays squashed in full SBS; nothing else
+// changes).
+// It follows the layout (hud.oneEye, set from the layer's own size each tick), not the last frame: when a menu
+// closes, the first 3D frames are drawn before the layers are laid out one eye wide again (widened, the left half of a
+// window-wide layout would fill each eye), and when one opens, the render thread can still be drawing a 3D frame laid
+// out one eye wide.
 HOOK void *hook_cb_map(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t size, uintptr_t ret)
 {
     size_t from = ret == hud.mapReturn ? CONSTS_BLOCK_FROM_BUFFER : ret == hud.canvasReturn ? CANVAS_BLOCK_FROM_BUFFER : 0;
@@ -1630,7 +1680,7 @@ HOOK void *hook_cb_map(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t si
             int32_t eye = *(const int32_t *)((const uint8_t *)p + INK_CAMERA_EYE);
             float w = 0.0f, h = 0.0f;
             int flat = canvas_matrix(p, &w, &h);
-            int ok = flat && w >= 640.0f && h >= 360.0f && hud_one_eye(w, h);
+            int ok = flat && w >= 640.0f && h >= 360.0f && hud_eyes(w, h);
             if (!flat)
                 map_rejected(MAP_NOT_CANVAS, canvas, p, eye, 0.0f, 0.0f, 0);
             else if (eye != 1 && eye != 2)

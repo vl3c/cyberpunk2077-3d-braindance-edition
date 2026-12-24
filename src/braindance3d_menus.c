@@ -972,6 +972,9 @@ void menus_note_3d_mode(int on)
 
 long long menus_game_frame(void) { return (long long)g.gameFrames; }
 
+// Detection runs in auto mode only (note_game_frame), and on after a squeeze failure: a flat frame is flat either way.
+int menus_flat_frame(void) { return g.mode == MODE_AUTO && g.deviceCalls && g.flatFrame; }
+
 int menus_window_size(unsigned *width, unsigned *height)
 {
     *width = (unsigned)g.bbWidth;
