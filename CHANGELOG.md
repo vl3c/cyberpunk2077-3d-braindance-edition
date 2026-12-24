@@ -1,21 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 (2026-12-24)
 
-- Support for game patch 2.51.
-- The settings ini no longer has `[Stereo] WeaponDistance`: it has no effect in 2.51.
+- Support for game patch 2.51 (needs RED4ext 1.32 or newer; on patch 2.5, keep 0.6.0). 2.51 changed the game code
+  the plugin hooks, so on 2.51 0.6.0 kept only the menu squeeze: frame generation in 3D, the weapon's depth, screen
+  effects off on the 3D switch, Full SBS, the HUD in Full SBS, loading screens and Fixed 3D work again. Frame
+  generation in 3D now comes from a change of three bytes in the game's per-frame feature check while side by side is
+  on (2.51 inlined the function that was hooked). 2.51 places the weapon's two eye cameras itself, so the weapon's
+  plane hook is gone. Tested on 2.51 with automated in-game runs in half SBS (1920x1080) and full SBS (2560x720).
+- The settings ini no longer has `[Stereo] WeaponDistance`: it has no effect in 2.51. With nothing left in it to
+  change live, the settings ini is read only at start; Mod Settings' `user.ini` is still read again when it changes.
 - Photo mode in full SBS: each eye shows the whole picture with photo mode's key hints, fitted to the eye's width with
   black bars above and below. Before, each eye showed only the middle 16:9 part, as for menus, which cut off the key
   hints at the sides and a quarter of the photo on each side. Half SBS is unchanged.
-- README, Nexus page, settings ini and TECHNICAL.md: 3D Mode needs the game's Monitor setting at 1, the Windows main
+- README and Nexus page: RED4ext 1.32 or newer. README, Nexus page, settings ini and TECHNICAL.md: 3D Mode needs the game's Monitor setting at 1, the Windows main
   display. The game checks for Monitor 1 before it offers 3D Mode, also on the 3D monitor it was made for. Glasses or
   a headset display on Monitor 2 or higher must be made the Windows main display.
 - Full SBS: menus keep the game's own layout for the HUD and notification layers, so the quantity picker (crafting,
   buying) is no longer pushed to the left edge and half hidden. The map's icons drifting while the map is dragged
-  is likely the same cause and likely fixed too. In the 3D world the HUD is laid out one eye wide as before. Not tested
-  in game. Needs the menu squeeze in auto mode (the default). Reported by a Nexus user with a 3D projector.
+  is likely the same cause and likely fixed too. In the 3D world the HUD is laid out one eye wide as before. Tested
+  in game on 2.51. Needs the menu squeeze in auto mode (the default). Reported by a Nexus user with a 3D projector.
 - Fixed 3D: Screen size goes on past 100% (5 m), up to 200% (0.8 m), for real 3D screens such as a projector or a 3D
-  TV a few metres away (150% is 2 m). The curve is the same, so a saved size keeps its distance. Not tested in game.
+  TV a few metres away (150% is 2 m). The curve is the same, so a saved size keeps its distance. Tested in game on 2.51.
   Asked for by a Nexus user with a 135" projector. A size over 100% read by an older version falls back to 50%.
 - README: Fixed 3D's settings can also be edited in Mod Settings' `user.ini`, read live, including values past the
   sliders (IPD up to 300 mm).

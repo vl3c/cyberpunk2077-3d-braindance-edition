@@ -38,8 +38,8 @@ generation, weapon depth, effects switch, Fixed 3D and Full SBS hook a few game 
 
 ## Requirements
 
-- Cyberpunk 2077 **2.51** on Windows 10 or 11. Tested on Epic; Steam and GOG untested.
-- [RED4ext](https://www.nexusmods.com/cyberpunk2077/mods/2380), or the setup script
+- Cyberpunk 2077 **2.51** on Windows 10 or 11. Tested on Epic; Steam and GOG untested. On patch 2.5, keep 0.6.0.
+- [RED4ext](https://www.nexusmods.com/cyberpunk2077/mods/2380) **1.32 or newer**, or the setup script
   ([No RED4ext](#no-red4ext)): then only 3D Mode and side by side work.
 - A headset with **half-SBS support**, a 3D TV or monitor with an SBS mode, or 3D glasses that take **full SBS**
   (3840x1080). Tested: Quest 3 with Virtual Desktop; full SBS on a 5120x1440 screen, not on glasses yet.
@@ -83,7 +83,7 @@ Quest 3 with Virtual Desktop. Off by default.
 
 - **Turn it on:** Mod Settings, **3D Braindance Edition**, **Fixed 3D**, then Apply. Works with the game running.
 - **Compare:** **Ctrl+F8** switches it on and off in game, not in menus, and the picture shows FIXED 3D ON or OFF for two
-  seconds (not with `Squeeze = off`). It lasts until you press Apply, save the settings ini or restart; the page keeps
+  seconds (not with `Squeeze = off`). It lasts until you press Apply (or Mod Settings' `user.ini` changes) or restart; the page keeps
   the saved setting.
 - **Your IPD:** the real distance between your eyes, 65 mm for most people.
 - **Depth** (or the Preset) scales your IPD: Comfort 0.43x, Balanced 0.71x, Immersive 1x (true scale), Extreme 1.67x,
