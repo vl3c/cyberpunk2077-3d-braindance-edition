@@ -129,8 +129,9 @@
 // 1), maps half of it there instead: it is changed where the camera constants builder uploads it. In 2.51 the builder
 // maps the constant buffer (the generic map), copies its 0x360-byte block in, then unmaps it; the hook on the map
 // changes the builder's block on its stack before the copy, only when the map was called from there (its return
-// address), the block is ink's flat canvas camera, an eye's, in a full SBS window while these layers are laid out one
-// eye wide; every copy of the canvas matrix in it, as the VR port's ShiftInkCamera does. Menus and loading screens
+// address), the block is a flat canvas camera (canvas_matrix: its size is the matrix's own), an eye's, in a full SBS
+// window while these layers are laid out one eye wide; every copy of the canvas matrix in it, as the VR port's
+// ShiftInkCamera does. A block left alone while they are is logged once per reason (map_rejected). Menus and loading screens
 // are drawn flat, by the centre.
 //
 // License: MIT (see LICENSE).
@@ -538,7 +539,11 @@ static struct {
     volatile LONG oneEye;                        // the per-eye layers were last laid out one eye wide
     volatile LONG64 widened;                     // canvas cameras changed (for the log)
     volatile LONG widenedLogged;
+    volatile LONG64 rejected[4];                 // the builder's blocks left alone, by why (MAP_*), while one eye wide
+    volatile LONG rejectLogged[4], summaryLogged, otherCallerLogged;
 } hud;
+enum { MAP_NOT_CANVAS, MAP_EYE, MAP_WINDOW, MAP_NO_BLOCK }; // why a block of the builder's wasn't widened
+#define MAP_SUMMARY_AFTER 2000 // blocks left alone with none widened before the log sums up why
 
 // Read by name from bd3d_stub_stereo_update.
 __attribute__((used)) volatile float bd3d_stereo_tan;   // tan(hfov / 2) of the last stereo update, 0: none yet
@@ -1499,27 +1504,67 @@ static int64_t hud_tick(uint8_t *layer, const LayerTick *tick, void *jobs)
     return loading.tickOrig(layer, tick, jobs);
 }
 
-// Whether m is ink's flat canvas matrix for a w x h canvas, as the engine writes it: x' = 2x / w - 1, y' = 1 - 2y / h.
-static int ink_matrix(const float *m, float w, float h)
+// Whether m is a flat canvas matrix, as ink's canvas camera has it: x' = 2x / w - 1, y' = 1 - 2y / h (or y flipped), no
+// rotation and no perspective; the z row isn't looked at. Its canvas size goes to *w and *h. The size is the matrix's
+// own, not the builder's canvas field (the size of the target it draws into, which can be an eye's).
+static int canvas_matrix(const float *m, float *w, float *h)
 {
-    const float want[16] = { 2.0f / w, 0, 0, -1, 0, -2.0f / h, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1 };
-    for (int i = 0; i < 16; i++)
-        if (!(fabsf(m[i] - want[i]) <= 1e-7f)) return 0;
+    static const int zero[] = { 1, 2, 4, 6, 8, 9, 12, 13, 14 };
+    for (size_t i = 0; i < sizeof(zero) / sizeof(zero[0]); i++)
+        if (!(fabsf(m[zero[i]]) <= 1e-7f)) return 0;
+    if (!(m[0] > 0.0f) || !(fabsf(m[5]) > 0.0f) || !(fabsf(m[3] + 1.0f) <= 1e-6f) || !(fabsf(m[15] - 1.0f) <= 1e-6f))
+        return 0;
+    if (!(fabsf(m[7] + (m[5] < 0.0f ? -1.0f : 1.0f)) <= 1e-6f)) return 0; // y' = 1 - 2y / h, or -1 + 2y / h
+    *w = 2.0f / m[0];
+    *h = 2.0f / fabsf(m[5]);
     return 1;
 }
 
-// Maps the left half of the canvas to the whole view in every copy of the canvas matrix in the camera block
+// Maps the left half of the canvas to the whole view in every copy of the block's first matrix, the canvas matrix
 // (x' = 4x / w - 1): the per-eye layers fill only that half, one eye wide. Returns the copies changed.
-static int widen_canvas(float *block, size_t floats, float w, float h)
+static int widen_canvas(float *block, size_t floats)
 {
+    float first[16];
+    memcpy(first, block, sizeof(first));
     int copies = 0;
     for (size_t m = 0; m + 16 <= floats; m += 16) {
-        if (!ink_matrix(block + m, w, h)) continue;
+        int same = 1;
+        for (int i = 0; i < 16 && same; i++) same = fabsf(block[m + i] - first[i]) <= 1e-7f;
+        if (!same) continue;
         block[m] *= 2.0f;
         block[m + 3] = 2.0f * block[m + 3] + 1.0f;
         copies++;
     }
     return copies;
+}
+
+// A block of the builder's left alone while the per-eye layers are laid out one eye wide: the first of each kind is
+// logged with what was seen, and if none was widened after MAP_SUMMARY_AFTER, the counts, so a run with a HUD that
+// stays squashed says why.
+static void map_rejected(int why, const float *p, int32_t eye, float w, float h)
+{
+    LONG64 n = InterlockedIncrement64(&hud.rejected[why]);
+    if (why != MAP_NOT_CANVAS && !hud.rejectLogged[why] && !InterlockedExchange(&hud.rejectLogged[why], 1)) {
+        if (why == MAP_EYE)
+            plugin_log(1, "hud: a canvas camera block (canvas %.0fx%.0f, the builder's field %.0fx%.0f) has eye %ld, not "
+                          "1 or 2: not widened",
+                       w, h, p[INK_CAMERA_CANVAS], p[INK_CAMERA_CANVAS + 1], (long)eye);
+        else if (why == MAP_WINDOW)
+            plugin_log(1, "hud: an eye's canvas camera block (%s eye) has a %.0fx%.0f canvas (the builder's field "
+                          "%.0fx%.0f), not a full SBS window with 3D Mode on: not widened",
+                       eye == 1 ? "left" : "right", w, h, p[INK_CAMERA_CANVAS], p[INK_CAMERA_CANVAS + 1]);
+        else
+            plugin_log(1, "hud: the camera constants builder mapped no block of its own here: not widened");
+    }
+    (void)n;
+    LONG64 total = hud.rejected[0] + hud.rejected[1] + hud.rejected[2] + hud.rejected[3];
+    if (!hud.widened && total >= MAP_SUMMARY_AFTER && !hud.summaryLogged && !InterlockedExchange(&hud.summaryLogged, 1))
+        plugin_log(1, "hud: %lld of the camera constants builder's blocks seen while the HUD is one eye wide, none "
+                      "widened: %lld not a canvas camera (the last's first row %.6g %.6g %.6g %.6g, eye %ld), %lld with "
+                      "another eye, %lld not a full SBS canvas, %lld without a block",
+                   (long long)total, (long long)hud.rejected[MAP_NOT_CANVAS], p ? p[0] : 0.0f, p ? p[1] : 0.0f,
+                   p ? p[2] : 0.0f, p ? p[3] : 0.0f, (long)eye, (long long)hud.rejected[MAP_EYE],
+                   (long long)hud.rejected[MAP_WINDOW], (long long)hud.rejected[MAP_NO_BLOCK]);
 }
 
 // The constant buffer map: when the camera constants builder maps its buffer (the call's return address), its block,
@@ -1531,20 +1576,35 @@ static int widen_canvas(float *block, size_t floats, float w, float h)
 // full SBS; nothing else changes).
 HOOK void *hook_cb_map(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t size, uintptr_t ret)
 {
-    if (ret == hud.mapReturn && size == INK_CAMERA_BYTES && offset == 0 && buffer && hud.oneEye) {
-        float *p = (float *)((uint8_t *)buffer - CONSTS_BLOCK_FROM_BUFFER);
-        int32_t eye = *(const int32_t *)((const uint8_t *)p + INK_CAMERA_EYE);
-        float w = p[INK_CAMERA_CANVAS], h = p[INK_CAMERA_CANVAS + 1];
-        if ((eye == 1 || eye == 2) && w >= 640.0f && h >= 360.0f && ink_matrix(p, w, h) && hud_one_eye(w, h)) {
-            int copies = widen_canvas(p, INK_CAMERA_BYTES / sizeof(float), w, h);
-            LONG64 n = InterlockedIncrement64(&hud.widened);
-            if (!hud.widenedLogged && !InterlockedExchange(&hud.widenedLogged, 1))
-                plugin_log(1, "hud: first eye canvas camera widened (%s eye, canvas %.0fx%.0f, %d copies of its matrix): "
-                              "the HUD laid out one eye wide fills the eye",
-                           eye == 1 ? "left" : "right", w, h, copies);
-            else if ((n & (n - 1)) == 0)
-                plugin_log(2, "hud: %lld eye canvas cameras widened", (long long)n);
+    if (ret == hud.mapReturn && hud.oneEye) {
+        if (size != INK_CAMERA_BYTES || offset != 0 || !buffer) {
+            map_rejected(MAP_NO_BLOCK, NULL, 0, 0.0f, 0.0f);
+        } else {
+            float *p = (float *)((uint8_t *)buffer - CONSTS_BLOCK_FROM_BUFFER);
+            int32_t eye = *(const int32_t *)((const uint8_t *)p + INK_CAMERA_EYE);
+            float w = 0.0f, h = 0.0f;
+            if (!canvas_matrix(p, &w, &h))
+                map_rejected(MAP_NOT_CANVAS, p, eye, 0.0f, 0.0f);
+            else if (eye != 1 && eye != 2)
+                map_rejected(MAP_EYE, p, eye, w, h);
+            else if (!(w >= 640.0f && h >= 360.0f) || !hud_one_eye(w, h))
+                map_rejected(MAP_WINDOW, p, eye, w, h);
+            else {
+                int copies = widen_canvas(p, INK_CAMERA_BYTES / sizeof(float));
+                LONG64 n = InterlockedIncrement64(&hud.widened);
+                if (!hud.widenedLogged && !InterlockedExchange(&hud.widenedLogged, 1))
+                    plugin_log(1, "hud: first eye canvas camera widened (%s eye, canvas %.0fx%.0f, the builder's field "
+                                  "%.0fx%.0f, %d copies of its matrix): the HUD laid out one eye wide fills the eye",
+                               eye == 1 ? "left" : "right", w, h, p[INK_CAMERA_CANVAS], p[INK_CAMERA_CANVAS + 1], copies);
+                else if ((n & (n - 1)) == 0)
+                    plugin_log(2, "hud: %lld eye canvas cameras widened", (long long)n);
+            }
         }
+    } else if (size == INK_CAMERA_BYTES && offset == 0 && hud.oneEye && ret != hud.mapReturn && !hud.widened &&
+               !hud.otherCallerLogged && !InterlockedExchange(&hud.otherCallerLogged, 1)) {
+        plugin_log(1, "hud: a 0x360-byte map called from %p, not the camera constants builder's %p (another mod's hook "
+                      "on the map, or another builder): its blocks aren't widened",
+                   (void *)ret, (void *)hud.mapReturn);
     }
     return hud.mapOrig(buffer, rdx, offset, size);
 }

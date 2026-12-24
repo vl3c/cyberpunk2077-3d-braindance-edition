@@ -432,7 +432,10 @@ it. They are attached unless the output is a 3D monitor's own. The cameras, menu
   and lays them out again when Output or 3D Mode changes. Each eye's UI pass draws with ink's flat canvas camera
   (`x' = 2x / width - 1` over the window's width); a hook widens it to `4x / width - 1`, in every copy of the canvas
   matrix in the 0x360-byte camera block, for an eye's block (byte 852 = 1 or 2; 848 in 2.5) only, so the one-eye
-  layout fills the eye. In 2.51 the camera constants builder (`RVA 0x3487D30`) maps the constant buffer with the
+  layout fills the eye. The canvas is the matrix's own (`2 / m[0]` by `2 / |m[5]|`), not the builder's canvas field,
+  which is the size of the target it draws into (its third and fourth arguments in 2.51), and the matrix's z row isn't
+  looked at. While the layers are one eye wide, the first block of each kind left alone is logged with why (another
+  eye value, a canvas that isn't a full SBS window, no block), and if none was widened after 2000 blocks, the counts. In 2.51 the camera constants builder (`RVA 0x3487D30`) maps the constant buffer with the
   generic map (`RVA 0x38E9320`), copies its block in from its stack and unmaps it (2.5 had an upload function); the
   hook is on the map, and changes the builder's block before the copy, only when the map was called from there (its
   return address, which the hook's thunk passes it as a fifth argument; the map gets all four of its own as the caller
