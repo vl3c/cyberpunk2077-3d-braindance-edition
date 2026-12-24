@@ -43,15 +43,27 @@ void plugin_log(int level, const char *fmt, ...)
 }
 
 // A fake copy of the game's code and data, inside this exe's image (like the real targets are inside the game's).
-static uint8_t f_o3d[O3D_SIZE], f_setFg[SET_FG_SIZE], f_other[16], f_flag[FLAG_COMPUTE_SIZE], f_dlssg[16], f_lookup[3][16];
-static uint8_t f_fsrCode[FSR_ENABLED_SIZE]; // IsFsrFgEnabled's bytes (never run: the hook tests call fake_fsr_enabled)
+static uint8_t f_o3d[O3D_SIZE], f_setFg[SET_FG_SIZE], f_other[16], f_flag[FLAG_COMPUTE_SIZE], f_lookup[3][16];
 static uint64_t f_cnames[2];
-static uint8_t f_override[PLANE_OVERRIDE_SIZE], f_rebuild[PLANE_REBUILD_SIZE], f_buildCode[CAMERA_BUILD_SIZE], f_sep[WEAPON_SEP_SIZE];
-static uint8_t f_boolVarCode[16], f_boolSetCode[16], f_listSetCode[16];
+static uint8_t f_sep[WEAPON_SEP_SIZE], f_renderGlobal[8];
+static uint8_t f_boolFindCode[16], f_boolSetCode[16], f_listSetCode[16];
 static uint64_t f_effectSlots[4]; // the handler's CNames: its two settings and their group, twice
 static const char *f_sbsVar[8];
 static int f_attachFails; // which Attach call fails (1-based), 0 = none
 static int f_attached, f_detached;
+
+// Where the fake game has its patterns: the 2.51 exe's own offsets.
+#define AT_O3D_FG_OFF 0x1F6
+#define AT_O3D_GREY 0xB4E
+#define AT_O3D_VARS 0x118
+#define AT_O3D_OFF 0x60F
+#define AT_SET_FG_SET 0xB3
+#define AT_FLAG_DLSSG 0x679
+#define AT_FLAG_FSR 0x782
+#define AT_FLAG_XESS 0x7C6
+#define AT_FLAG_CLEAR 0x823
+#define AT_FLAG_CLEAR_FSR 0x83D
+#define AT_FLAG_CLEAR_XESS 0x856
 
 // Writes pattern at p ("??" bytes become 0) and returns the byte after it.
 static uint8_t *put(uint8_t *p, const char *pattern)
@@ -64,25 +76,38 @@ static uint8_t *put(uint8_t *p, const char *pattern)
 
 static void put_rel32(uint8_t *insnEnd, const void *target) { ((int32_t *)insnEnd)[-1] = (int32_t)((const uint8_t *)target - insnEnd); }
 
-// Lays the fake functions out the way the 2.5 exe has them.
+// A getter: its pattern, with its first mov reading f_renderGlobal.
+static void put_getter(uint8_t *code, size_t size, const char *aob)
+{
+    memset(code, 0xCC, size);
+    put(code, aob);
+    put_rel32(code + GETTER_RENDERER + 7, f_renderGlobal);
+}
+
+// Lays the fake functions out the way the 2.51 exe has them.
 static void fake_game(void)
 {
     memset(f_o3d, 0xCC, sizeof(f_o3d));
     memset(f_flag, 0xCC, sizeof(f_flag));
+    memset(f_setFg, 0xCC, sizeof(f_setFg));
     put(f_o3d, AOB_O3D);
-    uint8_t *end = put(f_o3d + 0x188, AOB_O3D_FG_OFF);
+    uint8_t *end = put(f_o3d + AT_O3D_FG_OFF, AOB_O3D_FG_OFF);
     memset(end, 0, 4);
     put_rel32(end + 4, f_setFg); // the trailing E8's rel32
-    put(f_o3d + 0x2FE, AOB_O3D_GREY);
-    uint8_t *v = f_o3d + 0xDF;
+    put(f_o3d + AT_O3D_GREY, AOB_O3D_GREY);
+    uint8_t *v = f_o3d + AT_O3D_VARS;
     put(v, AOB_O3D_EFFECT_VARS);
     put_rel32(v + EFFECT_VARS_NAME1 + 7, &f_effectSlots[0]);
     put_rel32(v + EFFECT_VARS_GROUP1 + 7, &f_effectSlots[1]);
-    put_rel32(v + EFFECT_VARS_CALL1 + 5, f_boolVarCode);
+    put_rel32(v + EFFECT_VARS_ROOT1 + 5, f_lookup[0]);
+    put_rel32(v + EFFECT_VARS_GROUP_CALL1 + 5, f_lookup[1]);
+    put_rel32(v + EFFECT_VARS_FIND1 + 5, f_boolFindCode);
     put_rel32(v + EFFECT_VARS_NAME2 + 7, &f_effectSlots[2]);
     put_rel32(v + EFFECT_VARS_GROUP2 + 7, &f_effectSlots[3]);
-    put_rel32(v + aob_len(AOB_O3D_EFFECT_VARS) + 4, f_boolVarCode);
-    uint8_t *o = f_o3d + 0x2D2;
+    put_rel32(v + EFFECT_VARS_ROOT2 + 5, f_lookup[0]);
+    put_rel32(v + EFFECT_VARS_GROUP_CALL2 + 5, f_lookup[1]);
+    put_rel32(v + EFFECT_VARS_FIND2 + 5, f_boolFindCode);
+    uint8_t *o = f_o3d + AT_O3D_OFF;
     put(o, AOB_O3D_EFFECTS_OFF);
     put_rel32(o + EFFECTS_OFF_SET1 + 5, f_boolSetCode);
     put_rel32(o + aob_len(AOB_O3D_EFFECTS_OFF) + 4, f_boolSetCode);
@@ -93,30 +118,17 @@ static void fake_game(void)
     put_rel32(f_setFg + SET_FG_GROUP + 5, f_lookup[1]);
     put_rel32(f_setFg + SET_FG_NAME + 7, &f_cnames[1]);
     put_rel32(f_setFg + SET_FG_VAR + 5, f_lookup[2]);
-    put_rel32(put(f_setFg + 0x90, AOB_SET_FG_SET) + 4, f_listSetCode);
+    put_rel32(put(f_setFg + AT_SET_FG_SET, AOB_SET_FG_SET) + 4, f_listSetCode);
 
     put(f_flag, AOB_FLAG_COMPUTE);
-    put(f_flag + 0x5BC, AOB_FLAG_DLSSG);
-    put_rel32(f_flag + 0x5BC + FLAG_DLSSG_CALL + 5, f_dlssg);
-    put(f_flag + 0x660, AOB_FLAG_FSR);
-    put_rel32(f_flag + 0x660 + FLAG_FSR_CALL + 5, f_fsrCode);
-    put(f_flag + 0x6A0, AOB_FLAG_XESS);
-    put(f_flag + 0x6F0, AOB_FLAG_CLEAR);
-    put(f_flag + 0x707, AOB_FLAG_CLEAR_FSR);
-    put(f_flag + 0x730, AOB_FLAG_CLEAR_XESS);
-    put(f_fsrCode, AOB_FSR_ENABLED);
+    put(f_flag + AT_FLAG_DLSSG, AOB_FLAG_DLSSG);
+    put(f_flag + AT_FLAG_FSR, AOB_FLAG_FSR);
+    put(f_flag + AT_FLAG_XESS, AOB_FLAG_XESS);
+    put(f_flag + AT_FLAG_CLEAR, AOB_FLAG_CLEAR);
+    put(f_flag + AT_FLAG_CLEAR_FSR, AOB_FLAG_CLEAR_FSR);
+    put(f_flag + AT_FLAG_CLEAR_XESS, AOB_FLAG_CLEAR_XESS);
 
-    memset(f_override, 0xCC, sizeof(f_override));
-    memset(f_rebuild, 0xCC, sizeof(f_rebuild));
-    put(f_override, AOB_PLANE_OVERRIDE);
-    put_rel32(put(f_override + 0xCB, AOB_OVERRIDE_REBUILD) + 4, f_rebuild);
-    put(f_rebuild, AOB_PLANE_REBUILD);
-    put(f_rebuild + 0xE2, AOB_REBUILD_EYES);
-    put_rel32(f_rebuild + 0xE2 + REBUILD_EYES_CALL + 5, f_rebuild); // the left eye: the rebuild calls itself
-    put_rel32(put(f_rebuild + 0x19E, AOB_REBUILD_BUILD) + 4, f_buildCode);
-    put(f_rebuild + 0x201, AOB_REBUILD_LOOP);
-    memset(f_sep, 0xCC, sizeof(f_sep));
-    put(f_sep, AOB_WEAPON_SEP);
+    put_getter(f_sep, sizeof(f_sep), AOB_WEAPON_SEP);
 
     f_sbsVar[VAR_NAME / 8] = "SBSDebug";
     f_sbsVar[VAR_GROUP / 8] = "Odyssey3D";
@@ -129,11 +141,9 @@ static uintptr_t fake_resolve(uint32_t hash)
     case HASH_O3D_CHANGED: return (uintptr_t)f_o3d;
     case HASH_SET_FG: return (uintptr_t)f_setFg;
     case HASH_FLAG_COMPUTE: return (uintptr_t)f_flag;
-    case HASH_DLSSG_ENABLED: return (uintptr_t)f_dlssg;
     case HASH_VAR_SBSDEBUG: return (uintptr_t)f_sbsVar;
-    case HASH_PLANE_OVERRIDE: return (uintptr_t)f_override;
-    case HASH_PLANE_REBUILD: return (uintptr_t)f_rebuild;
     case HASH_WEAPON_SEP: return (uintptr_t)f_sep;
+    case HASH_RENDERER: return (uintptr_t)f_renderGlobal;
     }
     return 0;
 }
@@ -161,7 +171,7 @@ static bool fake_detach_fails(void *handle, void *target) { return false; }
 static R4eHooking f_hooking = { fake_attach, fake_detach };
 
 // Fake originals and game functions for the hook tests.
-static int f_setFgCalls, f_setFgIndex, f_o3dSetsFgOff, f_o3dGreys, f_eligible, f_dlssgOn, f_dlssgCalls;
+static int f_setFgCalls, f_setFgIndex, f_o3dSetsFgOff, f_o3dGreys;
 static uint8_t f_var[SETTING_SIZE];
 static uint8_t f_values[5][CSTRING_SIZE]; // the setting's list, as the game builds it
 
@@ -236,26 +246,29 @@ static uint8_t f_rtBools[RT_BOOL_COUNT][SETTING_SIZE], f_rtLighting[SETTING_SIZE
 static int f_rtLookups;
 static uint8_t f_hud[HUD_REMOVAL_COUNT][SETTING_SIZE]; // the HUD removals in /accessibility/interface
 
-static uint8_t *fake_bool_var(uint64_t group, uint64_t name)
+// The groups the game's group(root, name) finds, and a bool setting in one (the game's find(group, name)).
+static uint8_t f_basicGroup[8], f_interfaceGroup[8], f_displayGroup[8];
+static uint8_t *fake_bool_find(void *group, uint64_t name)
 {
-    if (group == cname("/graphics/raytracing")) {
+    if (group == f_rtGroup) {
         f_rtLookups++;
         for (int i = 0; i < RT_BOOL_COUNT; i++)
             if (name == cname(RT_BOOLS[i])) return f_rtBools[i];
-        CHECK_MSG(0, "looked up a ray tracing setting the 2.5 game doesn't have (the game would stop)");
+        CHECK_MSG(0, "looked up a ray tracing setting the 2.51 game doesn't have (the game would stop)");
         return NULL;
     }
-    if (group == cname("/accessibility/interface")) {
+    if (group == f_interfaceGroup) {
         for (int i = 0; i < HUD_REMOVAL_COUNT; i++)
             if (name == cname(HUD_REMOVALS[i])) return f_hud[i];
-        CHECK_MSG(0, "looked up an interface setting the 2.5 game doesn't have (the game would stop)");
+        CHECK_MSG(0, "looked up an interface setting the 2.51 game doesn't have (the game would stop)");
         return NULL;
     }
-    if (group != cname("/graphics/basic")) return NULL;
+    if (group != f_basicGroup) return NULL;
     for (int i = 0; i < EFFECT_COUNT; i++)
         if (name == cname(EFFECTS[i])) return i == f_missingBool ? NULL : f_bools[i];
     return NULL;
 }
+static void *fake_bool_find_any(void *group, uint64_t name) { return fake_bool_find(group, name); }
 
 static void fake_bool_set(uint8_t *var, uint8_t value, uint8_t mode)
 {
@@ -291,7 +304,7 @@ static void fake_effects(void)
     f_missingBool = -1;
     f_listSetVar = NULL;
     f_listSetIndex = -1;
-    fg.boolVar = fake_bool_var;
+    fg.boolFind = fake_bool_find_any;
     fg.boolSet = fake_bool_set;
     fg.listSet = fake_list_set;
     fg.gameOff[0] = &f_effectSlots[0];
@@ -308,108 +321,58 @@ static void fake_effects(void)
     f_rtLookups = 0;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
-    fg.rtState = RT_UNKNOWN;
 }
 
-static uint8_t f_basicGroup[8];
 static void *fake_root(void) { return f_lookup; }
 static void *fake_find(void *parent, uint64_t name)
 {
     if (name == cname("/graphics/basic")) return f_basicGroup;
     if (name == cname("/graphics/raytracing")) return f_rtGroup;
+    if (name == cname("/accessibility/interface")) return f_interfaceGroup;
+    if (name == cname("/video/display")) return f_displayGroup;
     if (name == cname("RayTracedLighting")) return parent == f_rtGroup ? f_rtLighting : NULL;
     if (name == cname("MotionBlur")) return parent == f_basicGroup ? f_blur : NULL;
     return name == f_cnames[1] ? (void *)f_var : (void *)f_lookup;
 }
 static void *fake_find_nothing(void *parent, uint64_t cname) { return NULL; }
 
-// Like the game's IsFsrFgEnabled: fsr[0x59] && !fsr[0x5A]. f_renderer's FSR object is f_fsr, its XeSS object f_xess.
-static uint8_t f_fsr[0x100], f_xess[0x100], f_renderer[RENDERER_XESS + 8];
-static uint8_t fake_fsr_enabled(const uint8_t *fsr) { return fsr[0x59] && !fsr[0x5A]; }
-
-static uint8_t fake_dlssg(uint8_t *sl)
-{
-    f_dlssgCalls++;
-    return (uint8_t)f_dlssgOn;
-}
-
-// Like the game's: asks IsDlssgEnabled (through the hook, as it would be patched) only for an eligible view.
-static uint64_t f_flagsAfterOrig[2];
-static DWORD f_pauseThread;           // this thread's FlagCompute pauses after asking, until f_resume is set
-static HANDLE f_asked, f_resume;
+// Like the game's FlagCompute (2.51): for a view that passed the frame generation checks (f_eligible), each kind's
+// decision; then each stereo clear: the feature is set when its decision is and, unless the clear's jnz (in the fake
+// game's code, which the hook patches) is open, the frame isn't stereo.
+static int f_eligible, f_dlssgOn, f_fsrOn, f_xessOn, f_stereoFrame, f_flagCalls;
+static uint64_t f_flagsAfterOrig[2]; // the other bits the game sets
 static uint64_t *orig_flag_compute(uint8_t *renderer, uint64_t *flags, void *frame, void *settings)
 {
-    if (f_eligible) hook_dlssg_enabled(NULL);
-    if (f_pauseThread == GetCurrentThreadId()) {
-        SetEvent(f_asked);
-        WaitForSingleObject(f_resume, 10000);
-    }
+    static const struct { int at, jnz, feature; } clears[3] = {
+        { AT_FLAG_CLEAR, CLEAR_JNZ, FEATURE_DLSSG },
+        { AT_FLAG_CLEAR_FSR, CLEAR_FSR_JNZ, FEATURE_FSR_FG },
+        { AT_FLAG_CLEAR_XESS, CLEAR_JNZ, FEATURE_XESS_FG },
+    };
+    int decision[3] = { f_eligible && f_dlssgOn, f_eligible && f_fsrOn, f_eligible && f_xessOn };
+    f_flagCalls++;
     flags[0] = f_flagsAfterOrig[0];
     flags[1] = f_flagsAfterOrig[1];
+    if (f_stereoFrame) flags[1] |= FEATURE_BIT(FEATURE_STEREO) | FEATURE_BIT(FEATURE_STEREO_TOO);
+    for (int i = 0; i < 3; i++) {
+        uint8_t rel8 = f_flag[clears[i].at + clears[i].jnz];
+        if (decision[i] && (!f_stereoFrame || rel8 == CLEAR_JNZ_OPEN)) flags[1] |= FEATURE_BIT(clears[i].feature);
+    }
     return flags; // the game's caller reads the bits through this
 }
 
-// A centre camera with two eye cameras, a plane override that moves them to the centre (like the game's rebuild), and
-// a camera build that notes what it was given.
-static _Alignas(16) uint8_t f_centre[0x400], f_eyes[2][0x400];
-static int f_overrideCalls, f_rebuildMoves, f_builds;
-static uint8_t *f_built[4];
-static int32_t f_builtAt[4][3]; // each built eye's position when it was built
-static float *f_overrideSeen;
-static uint8_t *f_cameraSeen;
-
-static void place(uint8_t *camera, int32_t x, int32_t y, int32_t z)
+// FlagCompute's three clears, as check_flag_compute, check_fsr and check_xess note them.
+static void fake_clears(void)
 {
-    int32_t *p = (int32_t *)(camera + CAMERA_POSITION);
-    float *w = (float *)(camera + CAMERA_WORLD);
-    p[0] = x, p[1] = y, p[2] = z;
-    w[0] = x / 131072.0f, w[1] = y / 131072.0f, w[2] = z / 131072.0f, w[3] = 1.0f;
-}
-
-static void fake_cameras(void)
-{
-    memset(f_centre, 0, sizeof(f_centre));
-    memset(f_eyes, 0, sizeof(f_eyes));
-    f_centre[CAMERA_FLAGS] = CAMERA_HAS_EYES;
-    *(uint8_t **)(f_centre + CAMERA_LEFT_EYE) = f_eyes[0];
-    *(uint8_t **)(f_centre + CAMERA_RIGHT_EYE) = f_eyes[1];
-    f_eyes[0][CAMERA_FLAGS] = f_eyes[1][CAMERA_FLAGS] = 0x02; // eye cameras
-    place(f_centre, 131072, 262144, 65536);
-    place(f_eyes[0], 131072 - 4194, 262144, 65536); // 32 mm left and right of the centre
-    place(f_eyes[1], 131072 + 4194, 262144, 65536);
-}
-
-static int64_t orig_plane_override(float *override, uint8_t *camera)
-{
-    f_overrideCalls++;
-    f_overrideSeen = override;
-    f_cameraSeen = camera;
-    if (f_rebuildMoves && camera && (camera[CAMERA_FLAGS] & CAMERA_HAS_EYES))
-        for (int e = 0; e < 2; e++) {
-            uint8_t *eye = *(uint8_t **)(camera + (e ? CAMERA_RIGHT_EYE : CAMERA_LEFT_EYE));
-            memcpy(eye + CAMERA_POSITION, camera + CAMERA_POSITION, CAMERA_POSITION_SIZE);
-            memcpy(eye + CAMERA_WORLD, camera + CAMERA_WORLD, CAMERA_WORLD_SIZE);
-        }
-    return 0x5678;
-}
-
-static int64_t fake_camera_build(uint8_t *camera)
-{
-    if (f_builds < 4) {
-        f_built[f_builds] = camera;
-        memcpy(f_builtAt[f_builds], camera + CAMERA_POSITION, CAMERA_POSITION_SIZE);
-    }
-    f_builds++;
-    return 0;
+    fg.clearJumps[0] = f_flag + AT_FLAG_CLEAR + CLEAR_JNZ;
+    fg.clearJumps[1] = f_flag + AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ;
+    fg.clearJumps[2] = f_flag + AT_FLAG_CLEAR_XESS + CLEAR_JNZ;
+    fg.clearsOpen = 0;
 }
 
 static void ft_begin(void)
 {
-    static DWORD tls = TLS_OUT_OF_INDEXES;
-    if (tls == TLS_OUT_OF_INDEXES) tls = TlsAlloc();
     memset(&fg, 0, sizeof(fg));
     memset(&output, 0, sizeof(output));
-    fg.tls = tls;
     fg.framegen = 1;
     f_noted3d = -1;
     ft_log[0] = 0;
@@ -417,8 +380,9 @@ static void ft_begin(void)
     f_attachFails = f_attached = f_detached = 0;
     f_setFgCalls = f_setFgIndex = 0;
     f_o3dSetsFgOff = f_o3dGreys = 1;
-    f_eligible = f_dlssgOn = 1;
-    f_dlssgCalls = 0;
+    f_eligible = f_dlssgOn = f_stereoFrame = 1;
+    f_fsrOn = f_xessOn = 0;
+    f_flagCalls = 0;
     memset(f_var, 0, sizeof(f_var));
     set_fg_value("DLSS", 1);
     f_cnames[0] = 0x1AF15AB3D7A612E0ull;
@@ -426,29 +390,16 @@ static void ft_begin(void)
     fg.setFgOrig = orig_set_fg;
     fg.o3dOrig = orig_o3d;
     fg.flagOrig = orig_flag_compute;
-    fg.dlssgOrig = fake_dlssg;
-    fg.fsrEnabled = fake_fsr_enabled;
-    memset(f_fsr, 0, sizeof(f_fsr));
-    f_fsr[0x59] = 1; // FSR frame generation on
-    *(uint8_t **)(f_renderer + RENDERER_FSR) = f_fsr;
+    fg.fsr = 1;
     fg.xess = 1;
-    memset(f_xess, 0, sizeof(f_xess)); // XeSS frame generation off (the tests that want it on set XESS_FG_ON)
-    *(uint8_t **)(f_renderer + RENDERER_XESS) = f_xess;
+    fake_clears();
     fg.root = fake_root;
     fg.group = fake_find;
     fg.var = fake_find;
     fg.presetsName = &f_cnames[0];
     fg.fgName = &f_cnames[1];
     fg.sbsVar = (const uint8_t *)f_sbsVar;
-    f_flagsAfterOrig[0] = 0;
-    f_flagsAfterOrig[1] = FEATURE_BIT(FEATURE_STEREO);
-    fake_cameras();
-    fg.planeOrig = orig_plane_override;
-    fg.cameraBuild = fake_camera_build;
-    f_overrideCalls = f_builds = 0;
-    f_rebuildMoves = 1;
-    f_overrideSeen = NULL;
-    f_cameraSeen = NULL;
+    f_flagsAfterOrig[0] = f_flagsAfterOrig[1] = 0;
     fake_effects();
     find_rt_vars(); // as the handler hook does when 3D Mode goes on
     f_rtLookups = 0;
@@ -483,8 +434,8 @@ TEST(aob_rejects_malformed_patterns)
     CHECK_EQ_INT(aob_find_unique(code, sizeof(code), "48 8"), -1);
     CHECK_EQ_INT(aob_find_unique(code, sizeof(code), "488B"), -1);
     CHECK_EQ_INT(aob_find_unique(code, sizeof(code), "48 XY"), -1);
-    CHECK_EQ_INT(aob_len(AOB_FLAG_CLEAR), 19);
-    CHECK_EQ_INT(aob_len(AOB_SET_FG), 62);
+    CHECK_EQ_INT(aob_len(AOB_FLAG_CLEAR), 26);
+    CHECK_EQ_INT(aob_len(AOB_SET_FG), 69);
 }
 
 TEST(call_and_rip_targets_are_relative_to_the_next_instruction)
@@ -496,12 +447,12 @@ TEST(call_and_rip_targets_are_relative_to_the_next_instruction)
 
 // ===================================================================================== checks before attaching
 
-TEST(all_four_hooks_attach_when_every_check_passes)
+TEST(all_three_hooks_attach_when_every_check_passes)
 {
     ft_begin();
     memset(&fg, 0, sizeof(fg));
     CHECK_EQ_INT(attach_hooks(NULL, &f_hooking, fake_resolve), 1);
-    CHECK_EQ_INT(f_attached, 4);
+    CHECK_EQ_INT(f_attached, 3);
     CHECK_EQ_INT(f_detached, 0);
     CHECK_EQ_INT(fg.framegen, 1);
     CHECK(fg.setFgOrig == (SetFgFn)(void *)f_setFg);
@@ -512,9 +463,12 @@ TEST(all_four_hooks_attach_when_every_check_passes)
     CHECK(fg.var == (FindFn)(void *)f_lookup[2]);
     CHECK(fg.presetsName == &f_cnames[0]);
     CHECK(fg.fgName == &f_cnames[1]);
-    CHECK(fg.dlssgOrig == (DlssgEnabledFn)(void *)f_dlssg);
-    CHECK(fg.fsrEnabled == (FsrFgEnabledFn)(void *)f_fsrCode);
+    CHECK_EQ_INT(fg.fsr, 1);
     CHECK_EQ_INT(fg.xess, 1);
+    CHECK_EQ_PTR(fg.clearJumps[0], f_flag + AT_FLAG_CLEAR + CLEAR_JNZ);
+    CHECK_EQ_PTR(fg.clearJumps[1], f_flag + AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ);
+    CHECK_EQ_PTR(fg.clearJumps[2], f_flag + AT_FLAG_CLEAR_XESS + CLEAR_JNZ);
+    CHECK_EQ_INT(*fg.clearJumps[0], CLEAR_JNZ_GAME); // nothing patched until FlagCompute runs
     CHECK(strstr(ft_log, "hooks attached; DLSS, FSR and XeSS frame generation stays available") != NULL);
     CHECK_EQ_INT(f_setFg[0], 0xE9); // checked before the handler group's hook patched it
 }
@@ -560,16 +514,16 @@ TEST(nothing_attaches_when_a_hash_does_not_resolve)
 TEST(nothing_attaches_when_the_handler_changed)
 {
     ft_begin();
-    f_o3d[0] = 0x48;
+    f_o3d[0] = 0x90;
     expect_no_hooks("3D Mode handler: start doesn't match");
     ft_begin();
-    memset(f_o3d + 0x188, 0xCC, 8);
+    memset(f_o3d + AT_O3D_FG_OFF, 0xCC, 8);
     expect_no_hooks("the Frame Generation Off call isn't there");
     ft_begin();
     put(f_o3d + 0x400, AOB_O3D_FG_OFF); // twice: not sure which one
     expect_no_hooks("the Frame Generation Off call isn't there");
     ft_begin();
-    put_rel32(f_o3d + 0x188 + aob_len(AOB_O3D_FG_OFF) + 4, f_other);
+    put_rel32(f_o3d + AT_O3D_FG_OFF + aob_len(AOB_O3D_FG_OFF) + 4, f_other);
     expect_no_hooks("doesn't go to SetFrameGeneration");
     ft_begin();
     f_o3d[0x500] = 0xE8; // a second call to SetFrameGeneration
@@ -580,7 +534,7 @@ TEST(nothing_attaches_when_the_handler_changed)
 TEST(only_the_handler_is_hooked_when_the_grey_or_set_frame_generation_changed)
 {
     ft_begin();
-    f_o3d[0x2FE + 7] = 0x0C; // bts eax,0Ch
+    f_o3d[AT_O3D_GREY + 16] = 0x0C; // bts eax,0Ch
     expect_handler_hooks_only("the greyed flag isn't set where expected");
     ft_begin();
     f_setFg[SET_FG_PRESETS] = 0x4C;
@@ -596,18 +550,14 @@ TEST(only_the_handler_is_hooked_when_flag_compute_changed)
     f_flag[1] = 0;
     expect_handler_hooks_only("FlagCompute: start doesn't match");
     ft_begin();
-    f_flag[0x5BC + 3] = 0x60; // another renderer offset
+    f_flag[AT_FLAG_DLSSG + 4] = 0x60; // another renderer offset
     expect_handler_hooks_only("the DLSS-G check isn't there");
     ft_begin();
-    put_rel32(f_flag + 0x5BC + FLAG_DLSSG_CALL + 5, f_other);
-    expect_handler_hooks_only("doesn't call IsDlssgEnabled");
-    ft_begin();
-    f_flag[0x6F0 + 14] = 0x59; // feature 89
+    f_flag[AT_FLAG_CLEAR + 14] = 0x19; // feature 89
     expect_handler_hooks_only("the stereo clear of feature 88 isn't there");
     ft_begin();
-    f_flag[0x900] = 0xE8; // a second call to IsDlssgEnabled: its answer wouldn't be the DLSS-G decision
-    put_rel32(f_flag + 0x905, f_dlssg);
-    expect_handler_hooks_only("IsDlssgEnabled is called somewhere else in it too");
+    put(f_flag + 0x300, AOB_FLAG_CLEAR); // twice: not sure which one
+    expect_handler_hooks_only("the stereo clear of feature 88 isn't there");
 }
 
 TEST(only_the_handler_is_hooked_when_the_sbsdebug_var_is_another_var)
@@ -730,7 +680,7 @@ TEST(handler_keeps_off_choosable_when_only_xess_runs_in_3d)
 {
     // An Intel Arc whose FSR checks failed (made up: a list of Off and XESS), so only XeSS can be picked in 3D Mode.
     ft_begin();
-    fg.fsrEnabled = NULL;
+    fg.fsr = 0;
     set_fg_value("Off", 1);
     put_cstring(f_values[1], "XESS");
     put_cstring(f_values[2], "XESS");
@@ -744,7 +694,7 @@ TEST(handler_does_what_the_game_does_when_nothing_offered_runs_in_3d)
 {
     // No DLSS in the list, and the FSR and XeSS checks failed at start-up.
     ft_begin();
-    fg.fsrEnabled = NULL;
+    fg.fsr = 0;
     fg.xess = 0;
     set_fg_value("Off", 1);
     put_cstring(f_values[1], "FSR4");
@@ -809,14 +759,14 @@ TEST(keep_in_3d_allows_only_off_dlss_fsr_and_xess)
     put_cstring(f_values[3], "XeSS2"); // a list without XESS
     CHECK(!keep_in_3d(f_var, "XESS", 1));
     fg.xess = 0;
-    fg.fsrEnabled = NULL; // the FSR checks failed
+    fg.fsr = 0; // the FSR checks failed
     CHECK(!keep_in_3d(f_var, "FSR3", 1));
     CHECK(keep_in_3d(f_var, "Off", 1)); // DLSS can still be chosen
     put_cstring(f_values[1], "FSR4");   // no DLSS either: an RX 9000
     CHECK(!keep_in_3d(f_var, "Off", 1));
     CHECK(!keep_in_3d(f_var, "DLSS", 1));
     CHECK(!keep_in_3d(f_var, "FSR4", 1));
-    fg.fsrEnabled = fake_fsr_enabled;
+    fg.fsr = 1;
     CHECK(keep_in_3d(f_var, "Off", 1));
     CHECK(keep_in_3d(f_var, "FSR4", 1));
     CHECK(!keep_in_3d(f_var, "DLSS", 1));
@@ -950,13 +900,13 @@ TEST(handler_still_turns_off_xess_and_fsr_frame_generation_without_their_checks)
     CHECK(strstr(ft_log, "Frame Generation is XESS, which can't run in 3D, so the game turns it off (the XeSS checks "
                          "at start-up failed") != NULL);
     ft_begin();
-    fg.fsrEnabled = NULL;
+    fg.fsr = 0;
     set_fg_value("FSR3", 1);
     hook_o3d_changed(NULL);
     CHECK_EQ_INT(f_setFgCalls, 1);
     CHECK(strstr(ft_log, "Frame Generation is FSR3, which can't run in 3D, so the game turns it off (the FSR checks") != NULL);
     ft_begin();
-    fg.fsrEnabled = NULL;
+    fg.fsr = 0;
     set_fg_value("Off", 1);
     put_cstring(f_values[1], "FSR4"); // an RX 9000's list: Off, FSR4, FSR3, XESS
     *(int32_t *)(f_var + SETTING_PENDING) = 1;
@@ -1047,6 +997,8 @@ static uint64_t run_flags(void)
     return flags[1];
 }
 
+#define STEREO_BITS (FEATURE_BIT(FEATURE_STEREO) | FEATURE_BIT(FEATURE_STEREO_TOO))
+
 static uint64_t f_otherFlags[2];
 static uint64_t *orig_flag_compute_other_buffer(uint8_t *renderer, uint64_t *flags, void *frame, void *settings)
 {
@@ -1054,212 +1006,263 @@ static uint64_t *orig_flag_compute_other_buffer(uint8_t *renderer, uint64_t *fla
     return f_otherFlags;
 }
 
-TEST(flag_compute_sets_the_bit_where_the_caller_reads_it)
+TEST(flag_compute_returns_where_the_caller_reads_the_bits)
 {
     ft_begin();
     fg.flagOrig = orig_flag_compute_other_buffer;
     uint64_t flags[2] = { 0, 0 };
     CHECK(hook_flag_compute(NULL, flags, NULL, NULL) == f_otherFlags);
-    CHECK(f_otherFlags[1] == (FEATURE_BIT(FEATURE_STEREO) | FEATURE_BIT(FEATURE_DLSSG)));
+    CHECK(f_otherFlags[1] == (STEREO_BITS | FEATURE_BIT(FEATURE_DLSSG)));
     CHECK(flags[1] == 0);
-}
-
-static uint64_t *orig_flag_compute_nested(uint8_t *renderer, uint64_t *flags, void *frame, void *settings)
-{
-    fg.flagOrig = orig_flag_compute;
-    uint64_t inner[2];
-    f_dlssgOn = 0;
-    hook_flag_compute(renderer, inner, frame, settings); // asks and gets "off"
-    f_dlssgOn = 1;
-    return orig_flag_compute(renderer, flags, frame, settings);
-}
-
-TEST(flag_compute_inside_flag_compute_keeps_each_ones_answer)
-{
-    ft_begin();
-    fg.flagOrig = orig_flag_compute_nested;
-    CHECK(run_flags() == (FEATURE_BIT(FEATURE_STEREO) | FEATURE_BIT(FEATURE_DLSSG)));
-    CHECK_EQ_INT((int)thread_state(), TS_OUTSIDE);
-}
-
-TEST(thread_state_keeps_the_last_error)
-{
-    ft_begin();
-    SetLastError(1234);
-    set_thread_state(TS_NOT_ASKED);
-    CHECK_EQ_INT((int)thread_state(), TS_NOT_ASKED);
-    CHECK_EQ_INT((int)GetLastError(), 1234);
-    set_thread_state(TS_OUTSIDE);
 }
 
 TEST(thunks_have_unwind_info)
 {
     // Without it an exception thrown through a hook (or a crash dump's stack) can't get past the thunk.
-    void *thunks[] = { (void *)bd3d_thunk_o3d_changed, (void *)bd3d_thunk_set_fg, (void *)bd3d_thunk_dlssg_enabled,
-                       (void *)bd3d_thunk_flag_compute, (void *)bd3d_thunk_plane_override,
+    void *thunks[] = { (void *)bd3d_thunk_o3d_changed, (void *)bd3d_thunk_set_fg, (void *)bd3d_thunk_flag_compute,
                        (void *)bd3d_thunk_weapon_sep };
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 4; i++) {
         DWORD64 base = 0;
         CHECK_MSG(RtlLookupFunctionEntry((DWORD64)(uintptr_t)thunks[i], &base, NULL) != NULL, "thunk %d", i);
     }
 }
 
-TEST(stereo_frames_get_dlssg_back_when_the_game_would_run_it)
+TEST(with_sbsdebug_on_the_stereo_clears_are_opened_before_the_game_runs)
 {
     ft_begin();
-    CHECK(run_flags() == (FEATURE_BIT(FEATURE_STEREO) | FEATURE_BIT(FEATURE_DLSSG)));
+    CHECK(run_flags() == (STEREO_BITS | FEATURE_BIT(FEATURE_DLSSG)));
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], CLEAR_JNZ_OPEN);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ], CLEAR_JNZ_OPEN);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_XESS + CLEAR_JNZ], CLEAR_JNZ_OPEN);
+    CHECK_EQ_INT(fg.clearsOpen, 1);
+    CHECK(strstr(ft_log, "SBSDebug is on: FlagCompute sets frame generation on stereo frames as on flat ones") != NULL);
+    // The bytes around them are the game's.
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ - 1], 0x75);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ + 1], 0x48);
     CHECK_EQ_INT((int)fg.dlssgCount.restored, 1);
-    CHECK(strstr(ft_log, "first one") != NULL);
+    CHECK(strstr(ft_log, "DLSS frame generation running on a 3D frame (first one)") != NULL);
     run_flags();
     CHECK_EQ_INT((int)fg.dlssgCount.restored, 2);
-    CHECK_EQ_INT((int)fg.fsrCount.restored, 0); // no renderer passed: no FSR object to ask
+    CHECK_EQ_INT((int)fg.fsrCount.restored, 0);
 }
 
-static uint64_t run_flags_with_renderer(void)
+TEST(the_clears_are_changed_only_when_sbsdebug_changes)
 {
-    uint64_t flags[2] = { 0, 0 };
-    CHECK(hook_flag_compute(f_renderer, flags, NULL, NULL) == flags);
-    return flags[1];
+    ft_begin();
+    run_flags();
+    ft_log[0] = 0;
+    f_flag[AT_FLAG_CLEAR + CLEAR_JNZ] = 0x55; // a change the rule would undo if it wrote every call
+    run_flags();
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], 0x55);
+    CHECK(strstr(ft_log, "SBSDebug is") == NULL);
+    f_flag[AT_FLAG_CLEAR + CLEAR_JNZ] = CLEAR_JNZ_OPEN;
+    set_sbs_debug(0); // a real 3D monitor, or SBSDebug switched off
+    CHECK(run_flags() == STEREO_BITS);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], CLEAR_JNZ_GAME);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ], CLEAR_JNZ_GAME);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_XESS + CLEAR_JNZ], CLEAR_JNZ_GAME);
+    CHECK(strstr(ft_log, "SBSDebug is off: FlagCompute keeps frame generation off on stereo frames") != NULL);
+    set_sbs_debug(1);
+    CHECK(run_flags() == (STEREO_BITS | FEATURE_BIT(FEATURE_DLSSG)));
 }
 
-TEST(stereo_frames_get_fsr_back_when_the_game_would_run_it)
+TEST(sbsdebug_off_from_the_start_changes_nothing)
+{
+    ft_begin();
+    set_sbs_debug(0);
+    CHECK(run_flags() == STEREO_BITS);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], CLEAR_JNZ_GAME);
+    CHECK(strstr(ft_log, "SBSDebug is") == NULL); // already the game's
+    CHECK_EQ_INT((int)fg.dlssgCount.restored, 0);
+}
+
+TEST(stereo_frames_get_fsr_when_the_game_decided_on_it)
 {
     ft_begin();
     f_dlssgOn = 0; // FSR frame generation instead of DLSS-G
-    CHECK(run_flags_with_renderer() == (FEATURE_BIT(FEATURE_STEREO) | FEATURE_BIT(FEATURE_FSR_FG)));
+    f_fsrOn = 1;
+    CHECK(run_flags() == (STEREO_BITS | FEATURE_BIT(FEATURE_FSR_FG)));
     CHECK_EQ_INT((int)fg.fsrCount.restored, 1);
     CHECK_EQ_INT((int)fg.dlssgCount.restored, 0);
     CHECK(strstr(ft_log, "FSR frame generation running on a 3D frame (first one)") != NULL);
 }
 
-TEST(flag_compute_leaves_feature_89_alone_otherwise)
-{
-    uint64_t stereo = FEATURE_BIT(FEATURE_STEREO), fsr = FEATURE_BIT(FEATURE_FSR_FG);
-    ft_begin();
-    f_dlssgOn = 0;
-    f_fsr[0x5A] = 1; // FSR's own "off" flag
-    CHECK(run_flags_with_renderer() == stereo);
-    ft_begin();
-    f_dlssgOn = 0;
-    f_eligible = 0; // the view didn't pass the frame generation checks
-    CHECK(run_flags_with_renderer() == stereo);
-    ft_begin();
-    f_dlssgOn = 0;
-    fg.fsrEnabled = NULL; // the FSR checks failed at start-up
-    CHECK(run_flags_with_renderer() == stereo);
-    ft_begin();
-    f_dlssgOn = 0;
-    set_sbs_debug(0); // a real 3D monitor
-    CHECK(run_flags_with_renderer() == stereo);
-    ft_begin();
-    f_dlssgOn = 0;
-    f_flagsAfterOrig[1] = 0; // 2D: the game sets 89 itself
-    CHECK(run_flags_with_renderer() == 0);
-    ft_begin();
-    f_dlssgOn = 0;
-    f_flagsAfterOrig[1] = stereo | fsr; // already on
-    run_flags_with_renderer();
-    CHECK_EQ_INT((int)fg.fsrCount.restored, 0);
-    ft_begin();
-    f_dlssgOn = 0;
-    *(uint8_t **)(f_renderer + RENDERER_FSR) = NULL; // no FSR object
-    CHECK(run_flags_with_renderer() == stereo);
-}
-
-TEST(stereo_frames_get_xess_back_when_the_game_would_run_it)
+TEST(stereo_frames_get_xess_when_the_game_decided_on_it)
 {
     ft_begin();
-    f_dlssgOn = 0;      // XeSS frame generation instead of DLSS-G
-    f_fsr[0x59] = 0;    // and FSR off
-    f_xess[XESS_FG_ON] = 1;
-    CHECK(run_flags_with_renderer() == (FEATURE_BIT(FEATURE_STEREO) | FEATURE_BIT(FEATURE_XESS_FG)));
+    f_dlssgOn = 0;
+    f_xessOn = 1;
+    CHECK(run_flags() == (STEREO_BITS | FEATURE_BIT(FEATURE_XESS_FG)));
     CHECK_EQ_INT((int)fg.xessCount.restored, 1);
-    CHECK_EQ_INT((int)fg.fsrCount.restored, 0);
     CHECK(strstr(ft_log, "XeSS frame generation running on a 3D frame (first one)") != NULL);
 }
 
-TEST(flag_compute_leaves_feature_75_alone_otherwise)
+TEST(a_kind_whose_checks_failed_keeps_the_games_rule)
 {
-    uint64_t stereo = FEATURE_BIT(FEATURE_STEREO), xess = FEATURE_BIT(FEATURE_XESS_FG);
-    for (int k = 0; k < 6; k++) {
-        ft_begin();
-        f_dlssgOn = 0;
-        f_fsr[0x59] = 0;
-        f_xess[XESS_FG_ON] = 1;
-        uint64_t want = stereo;
-        if (k == 0) f_xess[XESS_FG_ON] = 0;                           // XeSS frame generation isn't on
-        if (k == 1) f_eligible = 0;                                   // the view didn't pass the checks
-        if (k == 2) fg.xess = 0;                                      // the XeSS checks failed at start-up
-        if (k == 3) set_sbs_debug(0);                                 // a real 3D monitor
-        if (k == 4) *(uint8_t **)(f_renderer + RENDERER_XESS) = NULL; // no XeSS object
-        if (k == 5) f_flagsAfterOrig[1] = want = 0;                   // 2D: the game sets 75 itself
-        CHECK_MSG(run_flags_with_renderer() == want, "case %d", k);
-        CHECK_MSG(fg.xessCount.restored == 0, "case %d counted", k);
-    }
     ft_begin();
+    fg.clearJumps[1] = NULL; // as check_fsr leaves it when it fails
     f_dlssgOn = 0;
-    f_xess[XESS_FG_ON] = 1;
-    f_flagsAfterOrig[1] = stereo | xess; // already on
-    run_flags_with_renderer();
-    CHECK_EQ_INT((int)fg.xessCount.restored, 0);
+    f_fsrOn = 1;
+    CHECK(run_flags() == STEREO_BITS);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ], CLEAR_JNZ_GAME);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], CLEAR_JNZ_OPEN); // the others are opened
+    CHECK_EQ_INT((int)fg.fsrCount.restored, 0);
+    ft_begin();
+    fg.clearJumps[2] = NULL;
+    f_dlssgOn = 0;
+    f_xessOn = 1;
+    CHECK(run_flags() == STEREO_BITS);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_XESS + CLEAR_JNZ], CLEAR_JNZ_GAME);
+    ft_begin();
+    memset((void *)fg.clearJumps, 0, sizeof(fg.clearJumps)); // none: nothing to change
+    CHECK(run_flags() == STEREO_BITS);
+    CHECK(strstr(ft_log, "SBSDebug is") == NULL);
 }
 
-TEST(flag_compute_changes_nothing_otherwise)
+TEST(flag_compute_leaves_the_games_decision_otherwise)
 {
     ft_begin();
-    f_flagsAfterOrig[1] = 0; // 2D frame
-    CHECK(run_flags() == 0);
+    f_stereoFrame = 0; // 2D: the game sets it itself
+    CHECK(run_flags() == FEATURE_BIT(FEATURE_DLSSG));
+    CHECK_EQ_INT((int)fg.dlssgCount.restored, 0);
     ft_begin();
-    set_sbs_debug(0); // a real 3D monitor
-    CHECK(run_flags() == FEATURE_BIT(FEATURE_STEREO));
-    ft_begin();
-    f_eligible = 0; // the game's other checks said no for this view, so IsDlssgEnabled isn't asked
-    CHECK(run_flags() == FEATURE_BIT(FEATURE_STEREO));
+    f_eligible = 0; // the view didn't pass the frame generation checks
+    CHECK(run_flags() == STEREO_BITS);
     ft_begin();
     f_dlssgOn = 0; // DLSS-G not loaded or not on
-    CHECK(run_flags() == FEATURE_BIT(FEATURE_STEREO));
-    ft_begin();
-    f_flagsAfterOrig[1] |= FEATURE_BIT(FEATURE_DLSSG); // already on
-    run_flags();
+    CHECK(run_flags() == STEREO_BITS);
     CHECK_EQ_INT((int)fg.dlssgCount.restored, 0);
 }
 
-TEST(is_dlssg_enabled_only_counts_inside_flag_compute)
+TEST(a_failed_protection_change_is_logged_once)
 {
     ft_begin();
-    CHECK_EQ_INT(hook_dlssg_enabled(NULL), 1); // the per-frame DLSS-G code asking
-    f_eligible = 0;
-    CHECK(run_flags() == FEATURE_BIT(FEATURE_STEREO));
-    CHECK_EQ_INT(f_dlssgCalls, 1);
+    // Code the rule can't make executable and writable: a view of a section created without execute access.
+    HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, NULL);
+    REQUIRE(section != NULL);
+    uint8_t *view = (uint8_t *)MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 4096);
+    REQUIRE(view != NULL);
+    view[0] = view[1] = view[2] = CLEAR_JNZ_GAME;
+    fg.clearJumps[0] = view;
+    fg.clearJumps[1] = view + 1;
+    fg.clearJumps[2] = view + 2;
+    run_flags();
+    CHECK(strstr(ft_log, "couldn't change FlagCompute's stereo rule") != NULL);
+    CHECK_EQ_INT(view[0], CLEAR_JNZ_GAME);
+    ft_log[0] = 0;
+    run_flags();
+    CHECK(strstr(ft_log, "couldn't change") == NULL);
+    UnmapViewOfFile(view);
+    CloseHandle(section);
 }
 
-static DWORD WINAPI eligible_view_thread(void *arg)
+// Runs the game's clear sequence (its pattern's exact bytes) with the decision and the stereo flag in its registers and
+// its jnz's displacement set to rel8, and returns the feature bits it stores.
+typedef void (*ClearRunFn)(uint64_t *out, uint64_t decision, uint64_t stereo);
+static uint64_t run_clear(const char *pattern, int jnz, uint8_t rel8, int decision, int stereo)
 {
-    f_pauseThread = GetCurrentThreadId();
-    *(uint64_t *)arg = run_flags();
-    return 0;
+    // mov rdi,rcx (where it stores, [rdi+8]); mov rbp,r8 (stereo: bpl); mov r9,rdx / rcx,rdx / r8,rdx (the decision in
+    // r9b, cl or r8b, whichever the clear tests); xor edx,edx (the bits)
+    static const uint8_t prologue[] = { 0x55, 0x57, 0x48, 0x89, 0xCF, 0x4C, 0x89, 0xC5, 0x49, 0x89, 0xD1,
+                                        0x48, 0x89, 0xD1, 0x49, 0x89, 0xD0, 0x31, 0xD2 };
+    static const uint8_t epilogue[] = { 0x5F, 0x5D, 0xC3 }; // pop rdi; pop rbp; ret
+    uint8_t *code = (uint8_t *)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!code) return ~0ull;
+    memset(code, 0xCC, 4096);
+    memcpy(code, prologue, sizeof(prologue));
+    uint8_t *clear = code + sizeof(prologue);
+    uint8_t *end = put(clear, pattern);
+    clear[jnz] = rel8;
+    memcpy(end, epilogue, sizeof(epilogue));
+    FlushInstructionCache(GetCurrentProcess(), code, 4096);
+    uint64_t out[2] = { 0, 0 };
+    ((ClearRunFn)(void *)code)(out, (uint64_t)decision, (uint64_t)stereo);
+    VirtualFree(code, 0, MEM_RELEASE);
+    return out[1];
 }
 
-TEST(each_thread_gets_its_own_dlssg_decision)
+TEST(an_open_clear_sets_the_feature_from_the_decision_alone)
+{
+    const struct { const char *pattern; int jnz, bit; } clears[3] = {
+        { AOB_FLAG_CLEAR, CLEAR_JNZ, FEATURE_DLSSG - 64 },
+        { AOB_FLAG_CLEAR_FSR, CLEAR_FSR_JNZ, FEATURE_FSR_FG - 64 },
+        { AOB_FLAG_CLEAR_XESS, CLEAR_JNZ, FEATURE_XESS_FG - 64 },
+    };
+    for (int c = 0; c < 3; c++) {
+        uint8_t bytes[128], mask[128];
+        aob_parse(clears[c].pattern, bytes, mask, (int)sizeof(bytes));
+        CHECK_MSG(bytes[clears[c].jnz - 1] == 0x75 && bytes[clears[c].jnz] == CLEAR_JNZ_GAME, "clear %d: no jnz 07", c);
+        for (int d = 0; d < 2; d++)
+            for (int s = 0; s < 2; s++) {
+                uint64_t want = 1ull << clears[c].bit;
+                uint64_t game = run_clear(clears[c].pattern, clears[c].jnz, CLEAR_JNZ_GAME, d, s);
+                uint64_t open = run_clear(clears[c].pattern, clears[c].jnz, CLEAR_JNZ_OPEN, d, s);
+                CHECK_MSG(game == (d && !s ? want : 0), "clear %d, decision %d, stereo %d: game's %llx", c, d, s,
+                          (unsigned long long)game);
+                CHECK_MSG(open == (d ? want : 0), "clear %d, decision %d, stereo %d: open %llx", c, d, s,
+                          (unsigned long long)open);
+            }
+    }
+}
+
+TEST(a_clear_holding_another_value_is_left_alone)
 {
     ft_begin();
-    // A worker thread's eligible view is paused inside FlagCompute, right after IsDlssgEnabled said yes. A view on
-    // this thread that the game didn't find eligible must not pick up that answer.
-    f_asked = CreateEventW(NULL, TRUE, FALSE, NULL);
-    f_resume = CreateEventW(NULL, TRUE, FALSE, NULL);
-    uint64_t other = 0;
-    HANDLE t = CreateThread(NULL, 0, eligible_view_thread, &other, 0, NULL);
+    f_flag[AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ] = 0x05; // another mod's patch, say
+    run_flags();
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], CLEAR_JNZ_OPEN);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ], 0x05);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_XESS + CLEAR_JNZ], CLEAR_JNZ_OPEN);
+    CHECK(strstr(ft_log, "FlagCompute's FSR stereo clear holds 05, not 07: left as it is") != NULL);
+    CHECK(fg.clearJumps[1] == NULL);
+    // Back to the game's rule: only what was opened is put back, and the other byte isn't looked at again.
+    ft_log[0] = 0;
+    set_sbs_debug(0);
+    run_flags();
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], CLEAR_JNZ_GAME);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ], 0x05);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_XESS + CLEAR_JNZ], CLEAR_JNZ_GAME);
+    CHECK(strstr(ft_log, "holds") == NULL);
+    // Restoring checks too: a byte someone else changed while open is left.
+    set_sbs_debug(1);
+    run_flags();
+    f_flag[AT_FLAG_CLEAR + CLEAR_JNZ] = 0x20;
+    set_sbs_debug(0);
+    run_flags();
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], 0x20);
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR_XESS + CLEAR_JNZ], CLEAR_JNZ_GAME);
+    CHECK(strstr(ft_log, "FlagCompute's DLSS-G stereo clear holds 20, not 00") != NULL);
+}
+
+TEST(the_rule_keeps_the_last_error)
+{
+    ft_begin();
+    SetLastError(1234);
+    flag_compute_rule();
+    CHECK_EQ_INT(fg.clearsOpen, 1);
+    CHECK_EQ_INT((int)GetLastError(), 1234);
+}
+
+static DWORD WINAPI busy_rule_thread(void *arg)
+{
+    (void)arg;
+    return (DWORD)run_flags();
+}
+
+TEST(a_thread_changing_the_clears_keeps_others_out)
+{
+    ft_begin();
+    fg.clearsBusy = 1; // another thread is changing them
+    run_flags();
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], CLEAR_JNZ_GAME); // left to it
+    CHECK_EQ_INT(fg.clearsOpen, 0);
+    fg.clearsBusy = 0;
+    HANDLE t = CreateThread(NULL, 0, busy_rule_thread, NULL, 0, NULL);
     REQUIRE(t != NULL);
-    REQUIRE(WaitForSingleObject(f_asked, 10000) == WAIT_OBJECT_0);
-    f_eligible = 0;
-    CHECK(run_flags() == FEATURE_BIT(FEATURE_STEREO));
-    SetEvent(f_resume);
     WaitForSingleObject(t, INFINITE);
     CloseHandle(t);
-    CloseHandle(f_asked);
-    CloseHandle(f_resume);
-    f_pauseThread = 0;
-    CHECK(other == (FEATURE_BIT(FEATURE_STEREO) | FEATURE_BIT(FEATURE_DLSSG)));
+    CHECK_EQ_INT(f_flag[AT_FLAG_CLEAR + CLEAR_JNZ], CLEAR_JNZ_OPEN);
+    CHECK_EQ_INT(fg.clearsBusy, 0);
 }
 
 // ===================================================================================== the register-keeping thunks
@@ -1283,7 +1286,7 @@ __asm__(".text\n.globl ft_call_thunk\nft_call_thunk:\n"
         "movq %xmm4, 88(%rdi)\nmovq %xmm5, 96(%rdi)\n"
         "add $0x20, %rsp\npop %rsi\npop %rbx\npop %rdi\nret\n");
 
-static float fake_weapon_sep(void *settings) { (void)settings; return 0.017f; } // Weapon Depth 1.0
+static float fake_weapon_sep(void *renderer) { (void)renderer; return 0.017f; }
 
 // Returns rax.
 static uint64_t check_thunk_registers(void *thunk, uint64_t rdxValue, uint64_t *xmm0)
@@ -1319,18 +1322,11 @@ static float check_float_thunk_keeps_registers(void *thunk, uint64_t rdxValue)
 TEST(thunks_keep_the_callers_registers_and_return_the_result)
 {
     ft_begin();
-    // IsDlssgEnabled: FlagCompute writes [rcx+0x1F2] right after calling it (the second in-game test's crash).
-    f_dlssgOn = 1;
-    CHECK_EQ_INT((int)(check_thunk_keeps_registers((void *)bd3d_thunk_dlssg_enabled, 0x2222222222222222ull) & 0xFF), 1);
-    CHECK_EQ_INT(f_dlssgCalls, 1);
-    // FlagCompute: its caller reads the flags through the returned pointer (the first in-game test's crash). The
-    // renderer (rcx) is a test value here, so the FSR and XeSS parts, which read the renderer's objects, stay out.
-    fg.fsrEnabled = NULL;
-    fg.xess = 0;
+    // FlagCompute: its caller reads the flags through the returned pointer (the first in-game test's crash).
     uint64_t flags[2] = { 0, 0 };
     CHECK(check_thunk_keeps_registers((void *)bd3d_thunk_flag_compute, (uint64_t)(uintptr_t)flags) ==
           (uint64_t)(uintptr_t)flags);
-    CHECK(flags[1] == (FEATURE_BIT(FEATURE_STEREO) | FEATURE_BIT(FEATURE_DLSSG)));
+    CHECK(flags[1] == (STEREO_BITS | FEATURE_BIT(FEATURE_DLSSG)));
     // SetFrameGeneration outside the handler, passed through.
     CHECK_EQ_INT((int)(check_thunk_keeps_registers((void *)bd3d_thunk_set_fg, 0x2222222222222222ull) & 0xFF), 1);
     CHECK_EQ_INT(f_setFgCalls, 1);
@@ -1338,11 +1334,9 @@ TEST(thunks_keep_the_callers_registers_and_return_the_result)
     check_thunk_keeps_registers((void *)bd3d_thunk_o3d_changed, 0x2222222222222222ull);
     CHECK_EQ_INT(f_setFgCalls, 1);
     CHECK(strstr(ft_log, "kept and choosable") != NULL);
-    // The plane override (rcx is a test value: the fake original doesn't read the override): the eyes are put back.
-    CHECK(check_thunk_keeps_registers((void *)bd3d_thunk_plane_override, (uint64_t)(uintptr_t)f_centre) == 0x5678);
-    CHECK_EQ_INT(f_builds, 2);
     // The weapon separation getter (rcx is a test value: the fake original doesn't read it).
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     CHECK(check_float_thunk_keeps_registers((void *)bd3d_thunk_weapon_sep, 0x2222222222222222ull) == 0.017f);
 }
 
@@ -1365,10 +1359,10 @@ TEST(count_calls_counts_only_calls_to_the_target)
     static uint8_t code[32]; // in the image, within rel32 reach of the targets
     memset(code, 0x90, sizeof(code));
     code[0] = code[10] = code[20] = 0xE8;
-    put_rel32(code + 5, f_dlssg);
-    put_rel32(code + 15, f_dlssg);
+    put_rel32(code + 5, f_other);
+    put_rel32(code + 15, f_other);
     put_rel32(code + 25, f_setFg);
-    CHECK_EQ_INT(count_calls(code, sizeof(code), (uintptr_t)f_dlssg), 2);
+    CHECK_EQ_INT(count_calls(code, sizeof(code), (uintptr_t)f_other), 2);
     CHECK_EQ_INT(count_calls(code, sizeof(code), (uintptr_t)f_setFg), 1);
     CHECK_EQ_INT(count_calls(code, 24, (uintptr_t)f_setFg), 0); // the call doesn't fit
 }
@@ -1524,35 +1518,6 @@ TEST(keep_frame_generation_keeps_off_dlss_or_fsr_while_sbsdebug_is_on)
     }
 }
 
-TEST(dlssg_is_restored_only_when_only_stereo_took_it_away)
-{
-    ft_begin();
-    uint64_t stereo = FEATURE_BIT(FEATURE_STEREO), dlssg = FEATURE_BIT(FEATURE_DLSSG);
-    CHECK(should_restore_dlssg(TS_DLSSG_ON, stereo));
-    CHECK(!should_restore_dlssg(TS_DLSSG_OFF, stereo));
-    CHECK(!should_restore_dlssg(TS_NOT_ASKED, stereo));
-    CHECK(!should_restore_dlssg(TS_DLSSG_ON, 0));              // a flat view
-    CHECK(!should_restore_dlssg(TS_DLSSG_ON, stereo | dlssg)); // already on
-    set_sbs_debug(0);
-    CHECK(!should_restore_dlssg(TS_DLSSG_ON, stereo));
-    set_sbs_debug(1);
-}
-
-TEST(fsr_is_restored_for_any_view_that_passed_the_checks)
-{
-    ft_begin();
-    uint64_t stereo = FEATURE_BIT(FEATURE_STEREO), fsr = FEATURE_BIT(FEATURE_FSR_FG);
-    CHECK(should_restore_fsr(TS_DLSSG_OFF, stereo, f_renderer));
-    CHECK(should_restore_fsr(TS_DLSSG_ON, stereo, f_renderer)); // the game asks both; it doesn't run both
-    CHECK(!should_restore_fsr(TS_NOT_ASKED, stereo, f_renderer));
-    CHECK(!should_restore_fsr(TS_OUTSIDE, stereo, f_renderer));
-    CHECK(!should_restore_fsr(TS_DLSSG_OFF, 0, f_renderer));
-    CHECK(!should_restore_fsr(TS_DLSSG_OFF, stereo | fsr, f_renderer));
-    CHECK(!should_restore_fsr(TS_DLSSG_OFF, stereo, NULL));
-    f_fsr[0x59] = 0;
-    CHECK(!should_restore_fsr(TS_DLSSG_OFF, stereo, f_renderer));
-}
-
 TEST(restored_frames_are_logged_first_and_then_once_a_minute)
 {
     ft_begin();
@@ -1605,54 +1570,54 @@ TEST(check_settings_lookup_reads_set_frame_generations_lookup)
     CHECK(strstr(ft_log, "its settings lookup points outside the exe") != NULL);
 }
 
-TEST(check_flag_compute_wants_one_dlssg_call_before_the_stereo_clear)
+TEST(check_flag_compute_wants_the_dlssg_check_before_the_stereo_clear)
 {
     ft_begin();
-    CHECK_EQ_INT(check_flag_compute(f_flag, f_dlssg), 1);
-    CHECK_EQ_INT(check_flag_compute(f_flag, f_other), 0);
-    CHECK(strstr(ft_log, "the DLSS-G check doesn't call IsDlssgEnabled") != NULL);
+    memset((void *)fg.clearJumps, 0, sizeof(fg.clearJumps));
+    CHECK_EQ_INT(check_flag_compute(f_flag), 1);
+    CHECK_EQ_PTR(fg.clearJumps[0], f_flag + AT_FLAG_CLEAR + CLEAR_JNZ);
+    CHECK_EQ_INT(*fg.clearJumps[0], CLEAR_JNZ_GAME);
     ft_begin();
-    memset(f_flag + 0x6F0, 0xCC, (size_t)aob_len(AOB_FLAG_CLEAR));
+    memset((void *)fg.clearJumps, 0, sizeof(fg.clearJumps));
+    memset(f_flag + AT_FLAG_CLEAR, 0xCC, (size_t)aob_len(AOB_FLAG_CLEAR));
     put(f_flag + 0x100, AOB_FLAG_CLEAR);
-    CHECK_EQ_INT(check_flag_compute(f_flag, f_dlssg), 0);
+    CHECK_EQ_INT(check_flag_compute(f_flag), 0);
     CHECK(strstr(ft_log, "the stereo clear comes before the DLSS-G check") != NULL);
+    CHECK(fg.clearJumps[0] == NULL);
     ft_begin();
-    f_flag[0x900] = 0xE8;
-    put_rel32(f_flag + 0x905, f_dlssg);
-    CHECK_EQ_INT(check_flag_compute(f_flag, f_dlssg), 0);
-    CHECK(strstr(ft_log, "IsDlssgEnabled is called somewhere else in it too") != NULL);
+    f_flag[AT_FLAG_DLSSG + 45] = 0xB2; // mov dl,1: another register than the clear tests
+    CHECK_EQ_INT(check_flag_compute(f_flag), 0);
+    CHECK(strstr(ft_log, "the DLSS-G check isn't there") != NULL);
 }
 
-TEST(check_fsr_finds_is_fsr_fg_enabled_between_the_dlssg_check_and_the_clears)
+TEST(check_fsr_finds_the_fsr_check_between_the_dlssg_check_and_the_clears)
 {
     ft_begin();
-    CHECK_EQ_PTR((void *)check_fsr(f_flag), f_fsrCode);
+    memset((void *)fg.clearJumps, 0, sizeof(fg.clearJumps));
+    CHECK_EQ_INT(check_fsr(f_flag), 1);
+    CHECK_EQ_PTR(fg.clearJumps[1], f_flag + AT_FLAG_CLEAR_FSR + CLEAR_FSR_JNZ);
+    CHECK_EQ_INT(*fg.clearJumps[1], CLEAR_JNZ_GAME);
     struct { int at; uint8_t byte; const char *log; } cases[] = {
-        { 0x660 + 9, 0x60, "the FSR frame generation check isn't there" },                 // another renderer offset
-        { -1, 0, "the FSR frame generation check isn't between" },                          // moved before the DLSS-G check
-        { -2, 0, "the FSR frame generation check doesn't call IsFsrFgEnabled" },           // its target changed
-        { -3, 0, "IsFsrFgEnabled is called somewhere else in it too" },
-        { 0x707 + 19, 0x58, "the stereo clear of feature 89 isn't there" },
-        { -4, 0, "the stereo clear of feature 89 isn't after the one of 88" },
+        { AT_FLAG_FSR + 4, 0x60, "the FSR frame generation check isn't there" },   // another renderer offset
+        { AT_FLAG_FSR + 10, 0x5B, "the FSR frame generation check isn't there" },  // another flag
+        { -1, 0, "the FSR frame generation check isn't between" },                  // moved before the DLSS-G check
+        { AT_FLAG_CLEAR_FSR + 13, 0x18, "the stereo clear of feature 89 isn't there" },
+        { -2, 0, "the stereo clear of feature 89 isn't right after the one of 88" },
     };
-    for (int k = 0; k < 6; k++) {
+    for (int k = 0; k < 5; k++) {
         ft_begin();
+        memset((void *)fg.clearJumps, 0, sizeof(fg.clearJumps));
         if (cases[k].at >= 0) f_flag[cases[k].at] = cases[k].byte;
         if (cases[k].at == -1) {
-            memset(f_flag + 0x660, 0xCC, (size_t)aob_len(AOB_FLAG_FSR));
+            memset(f_flag + AT_FLAG_FSR, 0xCC, (size_t)aob_len(AOB_FLAG_FSR));
             put(f_flag + 0x200, AOB_FLAG_FSR);
-            put_rel32(f_flag + 0x200 + FLAG_FSR_CALL + 5, f_fsrCode);
         }
-        if (cases[k].at == -2) f_fsrCode[0x3] = 1;
-        if (cases[k].at == -3) {
-            f_flag[0x900] = 0xE8;
-            put_rel32(f_flag + 0x905, f_fsrCode);
+        if (cases[k].at == -2) {
+            memset(f_flag + AT_FLAG_CLEAR_FSR, 0xCC, (size_t)aob_len(AOB_FLAG_CLEAR_FSR));
+            put(f_flag + 0x900, AOB_FLAG_CLEAR_FSR);
         }
-        if (cases[k].at == -4) {
-            memset(f_flag + 0x707, 0xCC, (size_t)aob_len(AOB_FLAG_CLEAR_FSR));
-            put(f_flag + 0x100, AOB_FLAG_CLEAR_FSR);
-        }
-        CHECK_MSG(check_fsr(f_flag) == NULL, "case %d passed", k);
+        CHECK_MSG(check_fsr(f_flag) == 0, "case %d passed", k);
+        CHECK_MSG(fg.clearJumps[1] == NULL, "case %d noted the clear", k);
         CHECK_MSG(strstr(ft_log, cases[k].log) != NULL, "case %d: no \"%s\" in:\n%s", k, cases[k].log, ft_log);
         CHECK(strstr(ft_log, "FSR frame generation stays off in 3D Mode (DLSS isn't affected)") != NULL);
     }
@@ -1662,10 +1627,11 @@ TEST(a_failed_fsr_check_leaves_dlss_attached)
 {
     ft_begin();
     memset(&fg, 0, sizeof(fg));
-    f_fsrCode[0] = 0x90;
+    f_flag[AT_FLAG_FSR + 4] = 0x60;
     CHECK_EQ_INT(attach_hooks(NULL, &f_hooking, fake_resolve), 1);
-    CHECK_EQ_INT(f_attached, 4);
-    CHECK(fg.fsrEnabled == NULL);
+    CHECK_EQ_INT(f_attached, 3);
+    CHECK_EQ_INT(fg.fsr, 0);
+    CHECK(fg.clearJumps[1] == NULL);
     CHECK_EQ_INT(fg.xess, 1);
     CHECK(strstr(ft_log, "hooks attached; DLSS and XeSS frame generation stays available") != NULL);
 }
@@ -1673,26 +1639,30 @@ TEST(a_failed_fsr_check_leaves_dlss_attached)
 TEST(check_xess_finds_the_xess_check_between_the_dlssg_check_and_the_clears)
 {
     ft_begin();
+    memset((void *)fg.clearJumps, 0, sizeof(fg.clearJumps));
     CHECK_EQ_INT(check_xess(f_flag), 1);
+    CHECK_EQ_PTR(fg.clearJumps[2], f_flag + AT_FLAG_CLEAR_XESS + CLEAR_JNZ);
     struct { int at; uint8_t byte; const char *log; } cases[] = {
-        { 0x6A0 + 3, 0x68, "the XeSS frame generation check isn't there" },  // another renderer offset
-        { 0x6A0 + 11, 0xDE, "the XeSS frame generation check isn't there" }, // another flag
-        { -1, 0, "the XeSS frame generation check isn't between" },          // moved after the clear
-        { 0x730 + 19, 0x4C, "the stereo clear of feature 75 isn't there" },
+        { AT_FLAG_XESS + 4, 0x68, "the XeSS frame generation check isn't there" },  // another renderer offset
+        { AT_FLAG_XESS + 12, 0xDE, "the XeSS frame generation check isn't there" }, // another flag
+        { -1, 0, "the XeSS frame generation check isn't between" },                  // moved after the clear
+        { AT_FLAG_CLEAR_XESS + 14, 0x4C, "the stereo clear of feature 75 isn't there" },
         { -2, 0, "the stereo clear of feature 75 isn't after the one of 88" },
     };
     for (int k = 0; k < 5; k++) {
         ft_begin();
+        memset((void *)fg.clearJumps, 0, sizeof(fg.clearJumps));
         if (cases[k].at >= 0) f_flag[cases[k].at] = cases[k].byte;
         if (cases[k].at == -1) {
-            memset(f_flag + 0x6A0, 0xCC, (size_t)aob_len(AOB_FLAG_XESS));
-            put(f_flag + 0x800, AOB_FLAG_XESS);
+            memset(f_flag + AT_FLAG_XESS, 0xCC, (size_t)aob_len(AOB_FLAG_XESS));
+            put(f_flag + 0x900, AOB_FLAG_XESS);
         }
         if (cases[k].at == -2) {
-            memset(f_flag + 0x730, 0xCC, (size_t)aob_len(AOB_FLAG_CLEAR_XESS));
+            memset(f_flag + AT_FLAG_CLEAR_XESS, 0xCC, (size_t)aob_len(AOB_FLAG_CLEAR_XESS));
             put(f_flag + 0x100, AOB_FLAG_CLEAR_XESS);
         }
         CHECK_MSG(check_xess(f_flag) == 0, "case %d passed", k);
+        CHECK_MSG(fg.clearJumps[2] == NULL, "case %d noted the clear", k);
         CHECK_MSG(strstr(ft_log, cases[k].log) != NULL, "case %d: no \"%s\" in:\n%s", k, cases[k].log, ft_log);
         CHECK(strstr(ft_log, "XeSS frame generation stays off in 3D Mode (DLSS and FSR aren't affected)") != NULL);
     }
@@ -1702,11 +1672,11 @@ TEST(a_failed_xess_check_leaves_dlss_and_fsr_attached)
 {
     ft_begin();
     memset(&fg, 0, sizeof(fg));
-    f_flag[0x6A0] = 0x90;
+    f_flag[AT_FLAG_XESS] = 0x90;
     CHECK_EQ_INT(attach_hooks(NULL, &f_hooking, fake_resolve), 1);
-    CHECK_EQ_INT(f_attached, 4);
+    CHECK_EQ_INT(f_attached, 3);
     CHECK_EQ_INT(fg.xess, 0);
-    CHECK(fg.fsrEnabled != NULL);
+    CHECK_EQ_INT(fg.fsr, 1);
     CHECK(strstr(ft_log, "hooks attached; DLSS and FSR frame generation stays available") != NULL);
 }
 
@@ -1730,30 +1700,29 @@ TEST(check_framegen_fills_in_the_lookup_and_the_sbsdebug_var)
     REQUIRE_EQ_INT(check_handler(fake_resolve, t), 1);
     CHECK_EQ_INT(check_framegen(fake_resolve, t), 1);
     CHECK_EQ_PTR(t[T_FLAG_COMPUTE], f_flag);
-    CHECK_EQ_PTR(t[T_DLSSG], f_dlssg);
     CHECK_EQ_PTR((void *)fg.root, f_lookup[0]);
     CHECK_EQ_PTR((void *)fg.group, f_lookup[1]);
     CHECK_EQ_PTR((void *)fg.var, f_lookup[2]);
     CHECK_EQ_PTR(fg.presetsName, &f_cnames[0]);
     CHECK_EQ_PTR(fg.fgName, &f_cnames[1]);
     CHECK_EQ_PTR(fg.sbsVar, f_sbsVar);
-    CHECK(fg.tls != 0 && fg.tls != TLS_OUT_OF_INDEXES);
-    TlsFree(fg.tls);
+    CHECK_EQ_INT(fg.fsr, 1);
+    CHECK_EQ_INT(fg.xess, 1);
+    CHECK(fg.clearJumps[0] && fg.clearJumps[1] && fg.clearJumps[2]);
+    CHECK_EQ_PTR((void *)fg.boolFind, f_boolFindCode);
 }
 
 TEST(attach_range_detaches_what_it_attached_when_one_fails)
 {
     ft_begin();
-    uint8_t *t[T_COUNT] = { f_setFg, f_o3d, f_dlssg, f_flag };
+    uint8_t *t[T_COUNT] = { f_setFg, f_o3d, f_flag };
     f_attachFails = 2;
     CHECK_EQ_INT(attach_range(NULL, &f_hooking, t, T_SET_FG, T_O3D), 0);
     CHECK_EQ_INT(f_detached, 1);
     CHECK(strstr(ft_log, "couldn't hook the 3D Mode handler") != NULL);
     ft_begin();
-    t[T_DLSSG] = f_dlssg;
-    CHECK_EQ_INT(attach_range(NULL, &f_hooking, t, T_DLSSG, T_FLAG_COMPUTE), 1);
-    CHECK_EQ_INT(f_attached, 2);
-    CHECK_EQ_PTR((void *)fg.dlssgOrig, f_dlssg);
+    CHECK_EQ_INT(attach_range(NULL, &f_hooking, t, T_FLAG_COMPUTE, T_FLAG_COMPUTE), 1);
+    CHECK_EQ_INT(f_attached, 1);
     CHECK_EQ_PTR((void *)fg.flagOrig, f_flag);
 }
 
@@ -1764,194 +1733,67 @@ TEST(red4ext_resolver_needs_red4ext)
 
 // ===================================================================================== the gun
 
-TEST(check_gun_finds_the_plane_override_and_the_camera_build)
+// The gun group's set-up: the settings lookups the other checks found.
+static void gun_begin(void)
 {
     ft_begin();
     memset(&fg, 0, sizeof(fg));
-    CHECK_EQ_PTR(check_gun(fake_resolve), f_override);
-    CHECK_EQ_PTR((void *)fg.cameraBuild, f_buildCode);
-    CHECK_EQ_PTR(fg.sbsVar, f_sbsVar);
-    CHECK(strstr(ft_log, "gun: plane override checked (rebuild call at +0xD2") != NULL);
+    fg.sbsVar = (const uint8_t *)f_sbsVar;
+    fg.boolFind = fake_bool_find_any;
+    fg.var = fake_find;
 }
 
 TEST(the_gun_hook_attaches_on_its_own)
 {
-    ft_begin();
-    memset(&fg, 0, sizeof(fg));
-    fg.boolVar = fake_bool_var; // the settings lookups (found by the other checks)
-    fg.var = fake_find;
+    gun_begin();
     CHECK_EQ_INT(attach_gun(NULL, &f_hooking, fake_resolve), 1);
-    CHECK(fg.planeOrig == (PlaneOverrideFn)(void *)f_override);
-    CHECK_EQ_INT(f_override[0], 0xE9);
-    CHECK(strstr(ft_log, "gun: hook attached") != NULL);
-    CHECK_EQ_INT(f_attached, 2);
-    CHECK(fg.sepOrig == (WeaponSepFn)(void *)f_sep);
+    CHECK(fg.sepOrig == (CameraFloatFn)(void *)f_sep);
+    CHECK_EQ_INT(f_sep[0], 0xE9);
+    CHECK_EQ_INT(f_attached, 1);
     CHECK(strstr(ft_log, "gun: weapon separation hooked") != NULL);
 }
 
-TEST(the_gun_hook_attaches_without_the_weapon_separation)
-{
-    ft_begin();
-    memset(&fg, 0, sizeof(fg));
-    fg.boolVar = fake_bool_var;
-    fg.var = fake_find;
-    f_sep[0] = 0x90; // a game update changed the getter
-    CHECK_EQ_INT(attach_gun(NULL, &f_hooking, fake_resolve), 1);
-    CHECK_EQ_INT(f_attached, 1);
-    CHECK(fg.sepOrig == NULL);
-    CHECK(strstr(ft_log, "gun: the weapon separation getter doesn't match (game update?)") != NULL);
-    ft_begin();
-    memset(&fg, 0, sizeof(fg));
-    fg.boolVar = fake_bool_var;
-    fg.var = fake_find;
-    f_attachFails = 2;
-    CHECK_EQ_INT(attach_gun(NULL, &f_hooking, fake_resolve), 1);
-    CHECK(fg.sepOrig == NULL);
-    CHECK(strstr(ft_log, "gun: couldn't hook the weapon separation getter") != NULL);
-}
-
-TEST(the_gun_hook_attaches_when_the_frame_generation_hooks_cant)
-{
-    ft_begin();
-    memset(&fg, 0, sizeof(fg));
-    f_o3d[0] = 0x90;
-    CHECK_EQ_INT(attach_hooks(NULL, &f_hooking, fake_resolve), 0);
-    CHECK_EQ_INT(attach_gun(NULL, &f_hooking, fake_resolve), 1);
-    CHECK_EQ_INT(f_attached, 1);
-}
-
-static uintptr_t resolve_without_the_rebuild(uint32_t hash) { return hash == HASH_PLANE_REBUILD ? 0 : fake_resolve(hash); }
+static uintptr_t resolve_without_the_renderer(uint32_t hash) { return hash == HASH_RENDERER ? 0 : fake_resolve(hash); }
 
 TEST(the_gun_hook_isnt_attached_when_the_game_code_changed)
 {
     static const char *const logs[] = {
-        "didn't resolve into the game exe",
-        "the plane override: start doesn't match",
-        "the plane override: the rebuild call isn't there",
-        "the rebuild call doesn't go to the plane rebuild",
-        "the plane override calls the plane rebuild somewhere else too",
-        "the plane rebuild: start doesn't match",
-        "the eye cameras aren't given the position where expected",
-        "the left eye camera isn't rebuilt by the rebuild",
-        "the camera build after the position isn't there",
-        "the camera build call points outside the exe",
-        "the plane rebuild calls the camera build somewhere else too",
-        "the loop to the eye cameras isn't there",
-        "isn't named [Odyssey3D] SBSDebug",
+        "the weapon separation getter doesn't match",
+        "the weapon separation getter doesn't match",
+        "the renderer global didn't resolve into the game exe",
+        "the SBSDebug var wasn't found",
+        "couldn't hook the weapon separation getter",
     };
-    for (int k = 0; k < 13; k++) {
-        ft_begin();
-        memset(&fg, 0, sizeof(fg));
+    for (int k = 0; k < 5; k++) {
+        gun_begin();
         ResolveFn resolve = fake_resolve;
         switch (k) {
-        case 0: resolve = resolve_without_the_rebuild; break;
-        case 1: f_override[0] = 0x90; break;
-        case 2: f_override[0xCB] = 0x90; break;
-        case 3: put_rel32(f_override + 0xCB + aob_len(AOB_OVERRIDE_REBUILD) + 4, f_other); break;
-        case 4: f_override[0x60] = 0xE8, put_rel32(f_override + 0x65, f_rebuild); break;
-        case 5: f_rebuild[0] = 0x90; break;
-        case 6: f_rebuild[0xE2 + 50] = 0x13; break; // [rbx] -> [rbx+...]: not the position
-        case 7: put_rel32(f_rebuild + 0xE2 + REBUILD_EYES_CALL + 5, f_other); break;
-        case 8: f_rebuild[0x19E + 4] = 0x8B; break; // the position in metres goes elsewhere
-        case 9: *(int32_t *)(f_rebuild + 0x19E + aob_len(AOB_REBUILD_BUILD)) = 0x7FFFFFF0; break;
-        case 10: f_rebuild[0x60] = 0xE8, put_rel32(f_rebuild + 0x65, f_buildCode); break;
-        case 11: f_rebuild[0x201 + 6] = 0x02; break; // tests another flag
-        case 12: f_sbsVar[VAR_NAME / 8] = "StereoEnabled"; break;
+        case 0: f_sep[0] = 0x90; break;
+        case 1: put_rel32(f_sep + GETTER_RENDERER + 7, f_other); break; // another global
+        case 2: resolve = resolve_without_the_renderer; break;
+        case 3: fg.sbsVar = NULL; break;
+        case 4: f_attachFails = 1; break;
         }
         CHECK_MSG(attach_gun(NULL, &f_hooking, resolve) == 0, "case %d attached", k);
-        CHECK_EQ_INT(f_attached, 0);
+        CHECK_MSG(fg.sepOrig == NULL, "case %d", k);
         CHECK_MSG(strstr(ft_log, logs[k]) != NULL, "case %d: no \"%s\" in:\n%s", k, logs[k], ft_log);
-        CHECK(strstr(ft_log, "gun: not hooked: in 3D the weapon stays flat, as in the game") != NULL);
+        CHECK(strstr(ft_log, "the weapon keeps the game's depth, also under path tracing") != NULL);
     }
 }
 
-TEST(a_failed_gun_attach_is_logged)
+TEST(without_the_settings_lookups_the_gun_hook_is_for_fixed_3d_only)
 {
-    ft_begin();
-    memset(&fg, 0, sizeof(fg));
-    f_attachFails = 1;
-    CHECK_EQ_INT(attach_gun(NULL, &f_hooking, fake_resolve), 0);
-    CHECK(strstr(ft_log, "gun: couldn't hook the plane override") != NULL);
-}
-
-TEST(the_weapons_eye_cameras_are_put_back_and_built_again)
-{
-    ft_begin();
-    uint8_t want[2][0x400];
-    memcpy(want, f_eyes, sizeof(want));
-    float override[8] = { 0 };
-    CHECK(hook_plane_override(override, f_centre) == 0x5678);
-    CHECK_EQ_INT(f_overrideCalls, 1);
-    CHECK_EQ_PTR(f_overrideSeen, override);
-    CHECK_EQ_PTR(f_cameraSeen, f_centre);
-    for (int e = 0; e < 2; e++) {
-        CHECK_MSG(memcmp(f_eyes[e] + CAMERA_POSITION, want[e] + CAMERA_POSITION, CAMERA_POSITION_SIZE) == 0, "eye %d", e);
-        CHECK_MSG(memcmp(f_eyes[e] + CAMERA_WORLD, want[e] + CAMERA_WORLD, CAMERA_WORLD_SIZE) == 0, "eye %d", e);
-    }
-    REQUIRE_EQ_INT(f_builds, 2);
-    CHECK_EQ_PTR(f_built[0], f_eyes[0]);
-    CHECK_EQ_PTR(f_built[1], f_eyes[1]);
-    CHECK_EQ_INT(f_builtAt[0][0], 131072 - 4194); // built at its own place, not at the centre
-    CHECK_EQ_INT(f_builtAt[1][0], 131072 + 4194);
-    CHECK(strstr(ft_log, "gun: first weapon view built with its own eye cameras (right eye 64.0, 0.0, 0.0 mm from the "
-                         "left)") != NULL);
-}
-
-TEST(eye_cameras_the_rebuild_didnt_move_arent_built_again)
-{
-    ft_begin();
-    f_rebuildMoves = 0; // the plane matched its override: nothing rebuilt
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_overrideCalls, 1);
-    CHECK_EQ_INT(f_builds, 0);
-    ft_begin();
-    place(f_eyes[0], 131072, 262144, 65536); // aiming: the eyes sit at the centre
-    place(f_eyes[1], 131072, 262144, 65536);
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 0);
-    CHECK(strstr(ft_log, "weapon view") == NULL);
-}
-
-TEST(without_sbs_debug_the_weapon_stays_as_the_game_builds_it)
-{
-    ft_begin();
-    set_sbs_debug(0);
-    CHECK(hook_plane_override(NULL, f_centre) == 0x5678);
-    CHECK_EQ_INT(f_overrideCalls, 1);
-    CHECK_EQ_INT(f_builds, 0);
-    CHECK(memcmp(f_eyes[0] + CAMERA_POSITION, f_centre + CAMERA_POSITION, CAMERA_POSITION_SIZE) == 0);
-    set_sbs_debug(1);
-}
-
-TEST(a_camera_without_eye_cameras_is_left_alone)
-{
-    ft_begin();
-    f_centre[CAMERA_FLAGS] = 0;
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 0);
-    ft_begin();
-    *(uint8_t **)(f_centre + CAMERA_RIGHT_EYE) = NULL;
-    f_rebuildMoves = 0; // the fake would follow the NULL
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 0);
-    ft_begin();
-    CHECK(hook_plane_override(NULL, NULL) == 0x5678);
-    CHECK_EQ_INT(f_overrideCalls, 1);
-    CHECK_EQ_INT(f_builds, 0);
-}
-
-TEST(weapon_views_are_logged_first_and_then_once_a_minute)
-{
-    ft_begin();
-    hook_plane_override(NULL, f_centre);
-    fake_cameras();
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 4);
-    CHECK(strstr(ft_log, "weapon views built") == NULL);
-    fg.gunCount.lastSummary = GetTickCount() - 61000;
-    fake_cameras();
-    hook_plane_override(NULL, f_centre);
-    CHECK(strstr(ft_log, "gun: 3 weapon views built with their own eye cameras (3 in the last minute)") != NULL);
+    gun_begin();
+    fg.boolFind = NULL; // the frame generation or screen effects checks failed
+    CHECK_EQ_INT(attach_gun(NULL, &f_hooking, fake_resolve), 1);
+    CHECK(fg.sepOrig == (CameraFloatFn)(void *)f_sep);
+    CHECK_EQ_INT(fg.rtRule, 0);
+    CHECK(strstr(ft_log, "gun: weapon separation hooked") != NULL);
+    CHECK(strstr(ft_log, "for Fixed 3D only: the ray tracing settings can't be read") != NULL);
+    // In side by side the weapon keeps the game's separation (no ray tracing rule), and the vars aren't looked for.
+    fg.sepOrig = fake_weapon_sep;
+    CHECK(hook_weapon_sep(NULL) == 0.017f);
+    CHECK(strstr(ft_log, "eye gap is 0") == NULL);
 }
 
 // Turns one ray tracing setting on: RT_BOOLS[i], or RT Lighting for RT_LIGHTING.
@@ -1961,28 +1803,27 @@ static void rt_on(int i)
     else *(int32_t *)(f_rtLighting + SETTING_APPLIED) = 2; // Ultra
 }
 
-TEST(each_listed_ray_tracing_setting_keeps_the_weapon_flat)
+// The gun's log lines when the weapon gets its depth back, and when its eye gap goes to 0.
+#define LOG_GUN_DEPTH "gun: no path tracing, RT Lighting or RT shadows: the weapon's eye gap follows Weapon Depth again"
+#define LOG_GAP_ZERO "the weapon's eye gap is 0 (as Weapon Depth 0"
+
+static float weapon_sep(void) { return hook_weapon_sep(NULL); }
+
+TEST(each_listed_ray_tracing_setting_takes_the_weapons_eye_gap_to_0)
 {
     for (int i = RT_PATH; i <= RT_LIGHTING; i++) {
         const char *name = i < RT_BOOL_COUNT ? RT_BOOLS[i] : "RayTracedLighting";
         ft_begin();
+        fg.sepOrig = fake_weapon_sep;
+        fg.rtRule = 1;
         f_rtBools[RT_MASTER][BOOL_SETTING_VALUE] = 1;
         rt_on(i);
-        CHECK(hook_plane_override(NULL, f_centre) == 0x5678);
-        CHECK_EQ_INT(f_overrideCalls, 1);
-        CHECK_MSG(f_builds == 0, "%s", name);
-        CHECK(memcmp(f_eyes[0] + CAMERA_POSITION, f_centre + CAMERA_POSITION, CAMERA_POSITION_SIZE) == 0);
+        CHECK_MSG(weapon_sep() == 0.0f, "%s", name);
         char want[96];
-        snprintf(want, sizeof(want), "gun: ray tracing is on (%s): the weapon stays flat", name);
+        snprintf(want, sizeof(want), "gun: ray tracing is on (%s): the weapon's eye gap is 0", name);
         CHECK_MSG(strstr(ft_log, want) != NULL, "%s", want);
     }
 }
-
-// The gun's log lines when the weapon gets its depth back, and when its eye gap goes to 0.
-#define LOG_GUN_DEPTH \
-    "gun: no path tracing, RT Lighting or RT shadows: the weapon has depth"
-#define LOG_GAP_ZERO \
-    "gun: path tracing or RT Lighting or Shadows on (or unknown): the weapon's eye gap is 0 (as Weapon Depth 0)"
 
 TEST(rt_reflections_keep_the_weapons_depth)
 {
@@ -1995,10 +1836,11 @@ TEST(rt_reflections_keep_the_weapons_depth)
     }
     CHECK(localShadows);
     ft_begin();
+    fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     f_rtBools[RT_MASTER][BOOL_SETTING_VALUE] = 1; // ray tracing on, with only Reflections (not looked at)
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 2);
-    CHECK(strstr(ft_log, LOG_GUN_DEPTH) != NULL);
+    CHECK(weapon_sep() == 0.017f);
+    CHECK(strstr(ft_log, LOG_GAP_ZERO) == NULL);
 }
 
 TEST(with_the_ray_tracing_switch_off_only_path_tracing_counts)
@@ -2006,50 +1848,52 @@ TEST(with_the_ray_tracing_switch_off_only_path_tracing_counts)
     // The game keeps the other settings' values while its Ray Tracing switch is off (greyed out), and doesn't use them.
     for (int i = RT_PATH + 1; i <= RT_LIGHTING; i++) {
         ft_begin();
+        fg.sepOrig = fake_weapon_sep;
+        fg.rtRule = 1;
         rt_on(i);
-        hook_plane_override(NULL, f_centre);
-        CHECK_MSG(f_builds == 2, "%s", i < RT_BOOL_COUNT ? RT_BOOLS[i] : "RayTracedLighting");
+        CHECK_MSG(weapon_sep() == 0.017f, "%s", i < RT_BOOL_COUNT ? RT_BOOLS[i] : "RayTracedLighting");
     }
     ft_begin();
+    fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     rt_on(RT_PATH); // path tracing has a switch of its own
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 0);
+    CHECK(weapon_sep() == 0.0f);
     CHECK(strstr(ft_log, "gun: ray tracing is on (RayTracedPathTracing)") != NULL);
 }
 
 TEST(the_weapon_follows_the_ray_tracing_settings_as_they_change)
 {
     ft_begin();
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 2);
-    rt_on(RT_PATH); // path tracing turned on in game
-    fake_cameras();
-    hook_plane_override(NULL, f_centre);
-    fake_cameras();
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 2);
-    f_rtBools[RT_PATH][BOOL_SETTING_VALUE] = 0; // and off again
-    fake_cameras();
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 4);
+    fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
+    CHECK(weapon_sep() == 0.017f); // ray tracing off: the game's value
+    f_rtBools[RT_MASTER][BOOL_SETTING_VALUE] = 1;
+    rt_on(2); // Sun Shadows
+    CHECK(weapon_sep() == 0.0f);
+    CHECK(weapon_sep() == 0.0f);
+    set_sbs_debug(0); // a real 3D monitor: the game's rule
+    CHECK(weapon_sep() == 0.017f);
+    set_sbs_debug(1);
+    f_rtBools[2][BOOL_SETTING_VALUE] = 0;
+    CHECK(weapon_sep() == 0.017f);
     CHECK_EQ_INT(f_rtLookups, 0); // the render threads only read what the handler hook found
-    const char *on = strstr(ft_log, "gun: ray tracing is on (RayTracedPathTracing)");
-    REQUIRE(strstr(ft_log, LOG_GUN_DEPTH) != NULL && on != NULL);
-    CHECK(strstr(on, LOG_GUN_DEPTH) != NULL); // off, on, off again
-    CHECK(strstr(on + 10, "gun: ray tracing is on") == NULL); // each change logged once
+    const char *on = strstr(ft_log, LOG_GAP_ZERO);
+    REQUIRE(on != NULL);
+    CHECK(strstr(on + 10, LOG_GAP_ZERO) == NULL); // each change logged once
+    CHECK(strstr(on, LOG_GUN_DEPTH) != NULL);
 }
 
 TEST(the_ray_tracing_settings_are_found_when_3d_mode_goes_on)
 {
     ft_begin();
+    fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0; // not found yet
-    hook_plane_override(NULL, f_centre);
-    fake_cameras();
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 0);
+    CHECK(weapon_sep() == 0.0f);
+    CHECK(weapon_sep() == 0.0f);
     CHECK_EQ_INT(f_rtLookups, 0);
-    const char *log = strstr(ft_log, "gun: the ray tracing settings weren't found: the weapon stays flat");
+    const char *log = strstr(ft_log, "gun: the ray tracing settings weren't found: the weapon's eye gap is 0");
     REQUIRE(log != NULL);
     CHECK(strstr(log + 45, "weren't found") == NULL);
     f_o3dSetsFgOff = 0; // the handler took the 3D-off branch: nothing looked up
@@ -2060,29 +1904,29 @@ TEST(the_ray_tracing_settings_are_found_when_3d_mode_goes_on)
     CHECK_EQ_INT(f_rtLookups, RT_BOOL_COUNT);
     menu_switch(0, 1); // and in the menu: found once
     CHECK_EQ_INT(f_rtLookups, RT_BOOL_COUNT);
-    fake_cameras();
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 2);
+    CHECK(weapon_sep() == 0.017f);
     CHECK(strstr(ft_log, LOG_GUN_DEPTH) != NULL);
 }
 
-TEST(without_the_games_lookups_the_weapon_stays_flat)
+TEST(the_settings_are_looked_up_only_with_the_gun_hook)
 {
-    ft_begin();
+    ft_begin(); // fg.sepOrig NULL: the gun group isn't attached
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
-    fg.boolVar = NULL; // the screen effects checks failed
     menu_switch(0, 0);
-    hook_plane_override(NULL, f_centre);
     CHECK_EQ_INT(f_rtLookups, 0);
-    CHECK_EQ_INT(f_builds, 0);
+}
+
+TEST(without_the_games_lookups_the_weapons_eye_gap_is_0)
+{
     ft_begin();
+    fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
     fg.var = fake_find_nothing; // RT Lighting not found
     menu_switch(0, 0);
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 0);
+    CHECK(weapon_sep() == 0.0f);
     CHECK(strstr(ft_log, "gun: couldn't find the RayTracedLighting setting: the weapon stays flat") != NULL);
     CHECK(fg.rtVars[0] == NULL); // nothing half set
 }
@@ -2092,6 +1936,8 @@ TEST(rt_lightings_off_is_found_by_name)
     static uint8_t values[4][CSTRING_SIZE];
     static const char *const names[] = { "Psycho", "Off", "Medium", "Ultra" }; // a made-up order
     ft_begin();
+    fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     for (int i = 0; i < 4; i++) put_cstring(values[i], names[i]);
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
@@ -2101,24 +1947,22 @@ TEST(rt_lightings_off_is_found_by_name)
     f_rtBools[RT_MASTER][BOOL_SETTING_VALUE] = 1;
     menu_switch(0, 0);
     CHECK_EQ_INT(fg.rtLightingOff, 1);
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 2);
+    CHECK(weapon_sep() == 0.017f);
     *(int32_t *)(f_rtLighting + SETTING_APPLIED) = 0; // Psycho
-    fake_cameras();
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 2);
+    CHECK(weapon_sep() == 0.0f);
     CHECK(strstr(ft_log, "gun: ray tracing is on (RayTracedLighting)") != NULL);
 }
 
 TEST(rt_lighting_without_off_keeps_the_weapon_flat)
 {
     ft_begin();
+    fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
     *(uint32_t *)(f_rtLighting + SETTING_VALUES + 0xC) = 0; // an empty list
     menu_switch(0, 0);
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 0);
+    CHECK(weapon_sep() == 0.0f);
     CHECK(strstr(ft_log, "gun: RayTracedLighting has no Off: the weapon stays flat") != NULL);
     size_t logged = strlen(ft_log);
     menu_switch(0, 0); // the next switch doesn't look (or log) again
@@ -2128,83 +1972,36 @@ TEST(rt_lighting_without_off_keeps_the_weapon_flat)
 TEST(rt_lighting_with_other_values_but_no_off_keeps_the_weapon_flat)
 {
     ft_begin();
+    fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
     fg.rtSearched = 0;
     uint8_t *values = *(uint8_t **)(f_rtLighting + SETTING_VALUES);
     put_cstring(values, "None"); // a game update renamed it
     menu_switch(0, 0);
-    hook_plane_override(NULL, f_centre);
-    CHECK_EQ_INT(f_builds, 0);
+    CHECK(weapon_sep() == 0.0f);
     CHECK(strstr(ft_log, "settings: no 'Off' in the list (flags 0x8F, 4 values, 4 read as text)") != NULL);
     CHECK(strstr(ft_log, "gun: RayTracedLighting has no Off: the weapon stays flat") != NULL);
 }
 
-TEST(without_eye_cameras_or_sbs_debug_the_settings_arent_read)
-{
-    ft_begin();
-    memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
-    fg.rtSearched = 0;
-    set_sbs_debug(0);
-    hook_plane_override(NULL, f_centre);
-    set_sbs_debug(1);
-    f_centre[CAMERA_FLAGS] = 0;
-    hook_plane_override(NULL, f_centre);
-    CHECK(strstr(ft_log, "gun: the ray tracing settings") == NULL);
-}
-
-
-TEST(with_ray_tracing_on_the_weapon_separation_is_0)
+TEST(without_sbs_debug_the_settings_arent_read)
 {
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
-    CHECK(hook_weapon_sep(NULL) == 0.017f); // ray tracing off: the game's value
-    f_rtBools[RT_MASTER][BOOL_SETTING_VALUE] = 1;
-    rt_on(2); // Sun Shadows
-    CHECK(hook_weapon_sep(NULL) == 0.0f);
-    CHECK(hook_weapon_sep(NULL) == 0.0f);
-    set_sbs_debug(0); // a real 3D monitor: the game's rule
-    CHECK(hook_weapon_sep(NULL) == 0.017f);
-    set_sbs_debug(1);
-    f_rtBools[2][BOOL_SETTING_VALUE] = 0;
-    CHECK(hook_weapon_sep(NULL) == 0.017f);
-    const char *on = strstr(ft_log, LOG_GAP_ZERO);
-    REQUIRE(on != NULL);
-    CHECK(strstr(on + 10, "gun: path tracing or RT Lighting or Shadows on") == NULL); // each change logged once
-    CHECK(strstr(ft_log, "gun: the weapon's eye gap follows Weapon Depth again") != NULL);
+    fg.rtRule = 1;
     memset((void *)fg.rtVars, 0, sizeof(fg.rtVars));
-    fg.rtSearched = 0; // settings not found: the weapon is flat, so at screen depth
-    CHECK(hook_weapon_sep(NULL) == 0.0f);
-}
-
-TEST(the_eye_gap_is_logged_as_a_distance_when_it_changes)
-{
-    ft_begin();
-    fg.gapTenths = 0; // nothing logged yet
-    EyePlaces kept;
-    memset(&kept, 0, sizeof(kept));
-    float *l = (float *)kept.world[0], *r = (float *)kept.world[1];
-    r[0] = 0.017f; // 17 mm along x
-    log_gun_gap(&kept);
-    const char *after = strstr(ft_log, "gun: the weapon's eye cameras are now 17.0 mm apart");
-    REQUIRE(after != NULL);
-    after += strlen("gun: the weapon's eye cameras are now 17.0 mm apart");
-    r[0] = 0.0f, r[1] = 0.017f; // turned 90 degrees: the same gap, nothing logged
-    log_gun_gap(&kept);
-    l[0] = 0.0001f; // 0.1 mm: under the threshold
-    log_gun_gap(&kept);
-    CHECK(strstr(after, "eye cameras are now") == NULL);
-    r[1] = 0.005f; // Weapon Depth changed, but within a second of the last line
-    log_gun_gap(&kept);
-    CHECK(strstr(after, "eye cameras are now") == NULL);
-    fg.gapTick = GetTickCount() - 1500; // a second and a half later
-    log_gun_gap(&kept);
-    CHECK(strstr(after, "gun: the weapon's eye cameras are now 5.0 mm apart") != NULL);
+    fg.rtSearched = 0;
+    set_sbs_debug(0);
+    CHECK(weapon_sep() == 0.017f);
+    set_sbs_debug(1);
+    CHECK(strstr(ft_log, "gun: the ray tracing settings") == NULL);
 }
 
 TEST(the_weapon_separation_thunk_returns_the_hooks_answer)
 {
     ft_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     CHECK(bd3d_thunk_weapon_sep(NULL) == 0.017f);
     rt_on(RT_PATH);
     CHECK(bd3d_thunk_weapon_sep(NULL) == 0.0f);
@@ -2225,12 +2022,12 @@ TEST(check_effects_finds_the_games_lookup_and_setters)
     ft_begin();
     memset(&fg, 0, sizeof(fg));
     CHECK_EQ_INT(attach_hooks(NULL, &f_hooking, fake_resolve), 1);
-    CHECK(fg.boolVar == (BoolVarFn)(void *)f_boolVarCode);
+    CHECK(fg.boolFind == (FindFn)(void *)f_boolFindCode);
     CHECK(fg.boolSet == (BoolSetFn)(void *)f_boolSetCode);
     CHECK(fg.listSet == (ListSetFn)(void *)f_listSetCode);
     CHECK_EQ_PTR(fg.gameOff[0], &f_effectSlots[0]);
     CHECK_EQ_PTR(fg.gameOff[1], &f_effectSlots[2]);
-    CHECK(strstr(ft_log, "effects: checked (the handler's lookup at +0xDF, its effects off at +0x2D2)") != NULL);
+    CHECK(strstr(ft_log, "effects: checked (the handler's lookup at +0x118, its effects off at +0x60F)") != NULL);
 }
 
 TEST(the_effects_off_isnt_set_up_when_the_game_code_changed)
@@ -2242,23 +2039,25 @@ TEST(the_effects_off_isnt_set_up_when_the_game_code_changed)
         "the list setter call isn't there",
         "its two settings aren't looked up the same way",
         "its two settings aren't turned off the same way",
+        "its settings' groups aren't found the way SetFrameGeneration finds its own",
     };
-    for (int k = 0; k < 6; k++) {
+    for (int k = 0; k < 7; k++) {
         ft_begin();
         memset(&fg, 0, sizeof(fg));
         switch (k) {
-        case 0: f_o3d[0xDF + 7] = 0x90; break;
-        case 1: f_o3d[0x2D2 + 14] = 0x90; break;
+        case 0: f_o3d[AT_O3D_VARS + 7] = 0x90; break;
+        case 1: f_o3d[AT_O3D_OFF + 14] = 0x90; break;
         case 2:
-            memset(f_o3d + 0xDF, 0xCC, (size_t)aob_len(AOB_O3D_EFFECT_VARS) + 4);
-            put(f_o3d + 0x400, AOB_O3D_EFFECT_VARS);
+            memset(f_o3d + AT_O3D_VARS, 0xCC, (size_t)aob_len(AOB_O3D_EFFECT_VARS));
+            put(f_o3d + 0x700, AOB_O3D_EFFECT_VARS);
             break;
-        case 3: f_setFg[0x90 + 7] = 0x90; break;
-        case 4: put_rel32(f_o3d + 0xDF + aob_len(AOB_O3D_EFFECT_VARS) + 4, f_other); break;
-        case 5: put_rel32(f_o3d + 0x2D2 + aob_len(AOB_O3D_EFFECTS_OFF) + 4, f_other); break;
+        case 3: f_setFg[AT_SET_FG_SET + 7] = 0x90; break;
+        case 4: put_rel32(f_o3d + AT_O3D_VARS + EFFECT_VARS_FIND2 + 5, f_other); break;
+        case 5: put_rel32(f_o3d + AT_O3D_OFF + aob_len(AOB_O3D_EFFECTS_OFF) + 4, f_other); break;
+        case 6: put_rel32(f_o3d + AT_O3D_VARS + EFFECT_VARS_GROUP_CALL2 + 5, f_other); break;
         }
         CHECK_MSG(attach_hooks(NULL, &f_hooking, fake_resolve) == 1, "case %d: frame generation should still attach", k);
-        CHECK_MSG(fg.boolVar == NULL && fg.boolSet == NULL && fg.listSet == NULL, "case %d set up", k);
+        CHECK_MSG(fg.boolFind == NULL && fg.boolSet == NULL && fg.listSet == NULL, "case %d set up", k);
         CHECK_MSG(strstr(ft_log, logs[k]) != NULL, "case %d: no \"%s\" in:\n%s", k, logs[k], ft_log);
         CHECK(strstr(ft_log, "effects: switching 3D Mode on turns off only what the game turns off") != NULL);
     }
@@ -2318,7 +2117,7 @@ TEST(the_effects_stay_as_they_are_otherwise)
     fg.framegen = 0; // the frame generation checks failed (no SBSDebug var)
     menu_switch(0, 1);
     fg.framegen = 1;
-    fg.boolVar = NULL; // the effects checks failed
+    fg.boolFind = NULL; // the effects checks failed
     menu_switch(0, 1);
     CHECK_EQ_INT(f_boolSets, 0);
     CHECK_EQ_INT(f_listSets, 0);
@@ -2382,16 +2181,13 @@ TEST(unknown_settings_the_game_turns_off_are_named_so)
 // ===================================================================================== the fixed stereo experiment
 
 static uint8_t f_od[OD_SIZE], f_stereoRenderer[RENDERER_ODYSSEY + 8], *f_rendererVar;
-static uint8_t f_sepThunk[CAMERA_THUNK_SIZE], f_convThunk[CAMERA_THUNK_SIZE];
-static uint8_t f_sepGetter[STEREO_GETTER_SIZE], f_convGetter[STEREO_GETTER_SIZE];
-static uint8_t f_update[STEREO_UPDATE_SIZE], f_body[STEREO_BODY_SIZE];
-static const char *f_weaponConv[8];
+static uint8_t f_sepGetter[CAMERA_GETTER_SIZE], f_convGetter[CAMERA_GETTER_SIZE];
+static uint8_t f_update[STEREO_UPDATE_SIZE], f_settings[STEREO_SETTINGS_SIZE];
 
 static float fake_camera_sep(void *renderer) { (void)renderer; return 0.05f; }
 static float fake_camera_conv(void *renderer) { (void)renderer; return 3.0f; }
 
 #define OD_SET(field, value) (*(float *)(f_od + (field)) = (value))
-#define WEAPON_CONV_VALUE (*(float *)((uint8_t *)f_weaponConv + VAR_VALUE))
 
 // Hooks attached by hand, Fixed off, Weapon Depth 1, no fade.
 static void stereo_begin(void)
@@ -2409,47 +2205,37 @@ static void stereo_begin(void)
     OD_SET(OD_DEPTH, 1.0f); // Immersive
     stereo.sep = 0.065f;
     stereo.conv = 20.0f;
-    stereo.weaponDistance = 1.0f;
-    OD_SET(OD_WEAPON_BASE, WEAPON_DEPTH_METRES);
-    OD_SET(OD_WEAPON_SEP, WEAPON_DEPTH_METRES);
+    OD_SET(OD_WEAPON_DEPTH, 1.0f);
     OD_SET(OD_SEP, 0.05f);
     OD_SET(OD_CONV, 3.0f);
-    f_weaponConv[VAR_NAME / 8] = "WeaponConvergenceDistance";
-    f_weaponConv[VAR_GROUP / 8] = "Odyssey3D";
-    WEAPON_CONV_VALUE = 0.5f;
     bd3d_stereo_tan = 0.7673f;
 }
 
-static void put_camera_thunk(uint8_t *thunk, uint8_t *getter, const char *getterAob)
-{
-    memset(thunk, 0xCC, CAMERA_THUNK_SIZE);
-    put(thunk, AOB_CAMERA_THUNK);
-    put_rel32(thunk + 7, &f_rendererVar);
-    put_rel32(thunk + CAMERA_THUNK_JMP + 5, getter);
-    put(getter, getterAob);
-}
-
+// The getters, the stereo update and the settings setter as the 2.51 exe has them (the getters read f_rendererVar).
 static void fake_stereo_game(void)
 {
-    put_camera_thunk(f_sepThunk, f_sepGetter, AOB_SEP_GETTER);
-    put_camera_thunk(f_convThunk, f_convGetter, AOB_CONV_GETTER);
+    memset(f_sepGetter, 0xCC, sizeof(f_sepGetter));
+    put(f_sepGetter, AOB_CAMERA_SEP);
+    put_rel32(f_sepGetter + GETTER_RENDERER + 7, &f_rendererVar);
+    memset(f_convGetter, 0xCC, sizeof(f_convGetter));
+    put(f_convGetter, AOB_CAMERA_CONV);
+    put_rel32(f_convGetter + GETTER_RENDERER + 7, &f_rendererVar);
     memset(f_update, 0xCC, sizeof(f_update));
     put(f_update, AOB_STEREO_UPDATE);
-    memset(f_body, 0xCC, sizeof(f_body));
-    put(f_body + 0xC3A, AOB_STEREO_FADE);
+    put(f_update + 0xD0, AOB_STEREO_AIM);
+    memset(f_settings, 0xCC, sizeof(f_settings));
+    put(f_settings + 0x39, AOB_STEREO_DEPTH);
+    put(f_settings + 0x82, AOB_STEREO_WEAPON);
 }
 
 static uintptr_t stereo_resolve(uint32_t hash)
 {
     switch (hash) {
-    case HASH_CAMERA_SEP: return (uintptr_t)f_sepThunk;
-    case HASH_CAMERA_CONV: return (uintptr_t)f_convThunk;
-    case HASH_SEP_GETTER: return (uintptr_t)f_sepGetter;
-    case HASH_CONV_GETTER: return (uintptr_t)f_convGetter;
+    case HASH_CAMERA_SEP: return (uintptr_t)f_sepGetter;
+    case HASH_CAMERA_CONV: return (uintptr_t)f_convGetter;
     case HASH_RENDERER: return (uintptr_t)&f_rendererVar;
     case HASH_STEREO_UPDATE: return (uintptr_t)f_update;
-    case HASH_STEREO_BODY: return (uintptr_t)f_body;
-    case HASH_VAR_WEAPON_CONV: return (uintptr_t)f_weaponConv;
+    case HASH_STEREO_SETTINGS: return (uintptr_t)f_settings;
     }
     return 0;
 }
@@ -2501,83 +2287,176 @@ TEST(with_fixed_on_the_hooks_return_the_fixed_values_side_by_side_and_on_a_3d_mo
     CHECK(hook_camera_conv(NULL) == 3.0f);
 }
 
-TEST(on_a_3d_monitor_the_weapon_is_the_games_flat_one_so_it_gets_the_slide)
+TEST(on_a_3d_monitor_the_weapon_keeps_its_eye_cameras)
 {
     stereo_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     ((uint8_t *)f_sbsVar)[VAR_VALUE] = 0;
     CHECK(hook_weapon_sep(NULL) == 0.017f); // Fixed off: the game's, ray tracing or not
     rt_on(RT_PATH);
     CHECK(hook_weapon_sep(NULL) == 0.017f);
     stereo.fixed = 1;
-    CHECK(near_float(hook_weapon_sep(NULL), 0.065f * (1.0f - 20.0f / 1.0f))); // in front of the screen, at 1 m
+    CHECK(near_float(hook_weapon_sep(NULL), 0.065f * FIXED_REAL_WEAPON)); // 2.51 places them itself
 }
 
 TEST(the_games_fade_while_aiming_is_kept)
 {
     stereo_begin();
     stereo.fixed = 1;
-    OD_SET(OD_WEAPON_SEP, WEAPON_DEPTH_METRES / 2.0f); // halfway
+    CHECK(near_float(hook_camera_sep(NULL), 0.065f)); // not aiming: the game's 50 mm noted
+    f_od[OD_AIM] = 1;
+    OD_SET(OD_SEP, 0.025f); // the game's separation on its way to 0: halfway
     CHECK(near_float(hook_camera_sep(NULL), 0.0325f));
-    OD_SET(OD_WEAPON_SEP, 0.0f);     // faded out
+    OD_SET(OD_SEP, 0.0f); // faded out
     CHECK(hook_camera_sep(NULL) == 0.0f);
     CHECK(hook_camera_conv(NULL) == 20.0f);
-    OD_SET(OD_WEAPON_BASE, 0.0f);    // Weapon Depth 0: only the game's separation shows it
-    OD_SET(OD_SEP, 0.04f);
+    f_od[OD_AIM] = 0;
+    OD_SET(OD_SEP, 0.0125f); // and back
+    CHECK(near_float(hook_camera_sep(NULL), 0.01625f));
+    OD_SET(OD_SEP, 0.05f);
+    CHECK(near_float(hook_camera_sep(NULL), 0.065f));
+    CHECK_EQ_INT(stereo.fading, 0);
+    OD_SET(OD_SEP, 0.04f); // the game's own change outside aiming (its comfort limits): not a fade
+    CHECK(near_float(hook_camera_sep(NULL), 0.065f));
+}
+
+TEST(the_fade_ends_a_while_after_aiming_ends)
+{
+    stereo_begin();
+    stereo.fixed = 1;
+    hook_camera_sep(NULL);
+    f_od[OD_AIM] = 1;
+    OD_SET(OD_SEP, 0.0f);
+    CHECK(hook_camera_sep(NULL) == 0.0f);
+    f_od[OD_AIM] = 0;
+    OD_SET(OD_SEP, 0.01f); // the game's target moved meanwhile: it never gets back to 50 mm
+    CHECK(near_float(hook_camera_sep(NULL), 0.013f));
+    stereo.aimEnded = GetTickCount() - FADE_BACK_MS - 100;
+    CHECK(near_float(hook_camera_sep(NULL), 0.013f)); // the end ramps from here: no jump
+    CHECK(stereo.rampStart != 0);
+    stereo.rampStart = GetTickCount() - FADE_RAMP_MS / 2;
+    float half = hook_camera_sep(NULL); // halfway from 0.2 to 1 of 65 mm: 39 mm (and a tick's worth more)
+    CHECK_MSG(half > 0.038f && half < 0.044f, "%f", half);
+    CHECK_EQ_INT(stereo.fading, 1);
+    stereo.rampStart = GetTickCount() - FADE_RAMP_MS - 1;
+    CHECK(near_float(hook_camera_sep(NULL), 0.065f));
+    CHECK_EQ_INT(stereo.fading, 0);
+    CHECK(near_float(hook_camera_sep(NULL), 0.065f)); // 10 mm is the game's new normal
+}
+
+TEST(a_steady_change_never_jumps_by_more_than_the_ramp)
+{
+    stereo_begin();
+    stereo.fixed = 1;
+    hook_camera_sep(NULL);
+    f_od[OD_AIM] = 1;
+    OD_SET(OD_SEP, 0.0f);
+    hook_camera_sep(NULL);
+    f_od[OD_AIM] = 0;
+    OD_SET(OD_SEP, 0.01f);
+    hook_camera_sep(NULL);
+    stereo.aimEnded = GetTickCount() - FADE_BACK_MS - 100;
+    float last = hook_camera_sep(NULL), worst = 0.0f;
+    for (int i = 0; i < 40 && stereo.fading; i++) {
+        Sleep(10);
+        float now = hook_camera_sep(NULL);
+        if (now - last > worst) worst = now - last;
+        CHECK(now >= last);
+        last = now;
+    }
+    CHECK_EQ_INT(stereo.fading, 0);
+    CHECK(near_float(last, 0.065f));
+    CHECK_MSG(worst < 0.065f * 0.8f * 40.0f / FADE_RAMP_MS + 0.002f, "a step of %.1f mm", 1000.0f * worst);
+}
+
+TEST(aiming_again_while_the_end_ramps_goes_on_from_the_ramp)
+{
+    stereo_begin();
+    stereo.fixed = 1;
+    hook_camera_sep(NULL);
+    f_od[OD_AIM] = 1;
+    OD_SET(OD_SEP, 0.0f);
+    hook_camera_sep(NULL);
+    f_od[OD_AIM] = 0;
+    OD_SET(OD_SEP, 0.01f);
+    hook_camera_sep(NULL);
+    stereo.aimEnded = GetTickCount() - FADE_BACK_MS - 100;
+    hook_camera_sep(NULL);
+    stereo.rampStart = GetTickCount() - FADE_RAMP_MS / 2;
+    float ramp = hook_camera_sep(NULL) / 0.065f;
+    f_od[OD_AIM] = 1; // aiming again: the game's separation goes down from 10 mm
+    float again = hook_camera_sep(NULL);
+    CHECK_MSG(again > 0.065f * ramp - 0.004f && again < 0.065f * ramp + 0.004f, "%f after %f", again, 0.065f * ramp);
+    CHECK_EQ_INT(stereo.rampStart, 0);
+    OD_SET(OD_SEP, 0.005f); // half of it
+    float half = hook_camera_sep(NULL);
+    CHECK_MSG(half > 0.5f * again - 0.002f && half < 0.5f * again + 0.002f, "%f", half);
+}
+
+TEST(fixed_3d_turned_on_while_aiming_fades_from_before_aiming)
+{
+    stereo_begin();
+    CHECK(hook_camera_sep(NULL) == 0.05f); // Fixed off: the game's; its 50 mm (the object's) noted
+    f_od[OD_AIM] = 1;
+    OD_SET(OD_SEP, 0.025f);
+    CHECK(hook_camera_sep(NULL) == 0.05f); // still the getter's (the stand-in's doesn't move)
+    stereo.fixed = 1; // Ctrl+F8 while aiming
+    CHECK(near_float(hook_camera_sep(NULL), 0.0325f)); // halfway, as the game
+}
+
+TEST(without_the_aim_flag_only_faded_right_out_is_seen)
+{
+    stereo_begin();
+    stereo.fixed = 1;
+    stereo.fadeChecked = 0;
+    OD_SET(OD_SEP, 0.025f);
     CHECK(near_float(hook_camera_sep(NULL), 0.065f));
     OD_SET(OD_SEP, 0.0f);
     CHECK(hook_camera_sep(NULL) == 0.0f);
 }
 
-TEST(the_weapon_gets_the_fixed_separation_raster_and_a_slide_when_flat)
+TEST(the_weapon_gets_the_fixed_separation_and_none_under_ray_tracing)
 {
     stereo_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     CHECK(hook_weapon_sep(NULL) == 0.017f); // Fixed off: the game's
     stereo.fixed = 1;
     CHECK(near_float(hook_weapon_sep(NULL), 0.065f * FIXED_REAL_WEAPON));
     rt_on(RT_PATH);
-    CHECK(near_float(hook_weapon_sep(NULL), 0.065f * (1.0f - 20.0f / 1.0f))); // in front of the screen, at 1 m
-    OD_SET(OD_WEAPON_SEP, 0.0f); // aiming: flat at the screen, like the world
-    CHECK(hook_weapon_sep(NULL) == 0.0f);
+    CHECK(hook_weapon_sep(NULL) == 0.0f); // at the screen: both eye cameras at the centre
     stereo.fixed = 0;
-    CHECK(hook_weapon_sep(NULL) == 0.0f); // the game's rule under ray tracing again
+    CHECK(hook_weapon_sep(NULL) == 0.0f); // the rule under ray tracing again
 }
 
 TEST(the_weapon_depth_slider_scales_the_weapons_parallax)
 {
     stereo_begin();
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     stereo.fixed = 1;
-    OD_SET(OD_WEAPON_BASE, 0.5f * WEAPON_DEPTH_METRES);
-    OD_SET(OD_WEAPON_SEP, 0.5f * WEAPON_DEPTH_METRES);
+    OD_SET(OD_WEAPON_DEPTH, 0.5f);
     CHECK(near_float(hook_weapon_sep(NULL), 0.0325f * FIXED_REAL_WEAPON));
-    rt_on(RT_PATH);
-    CHECK(near_float(hook_weapon_sep(NULL), 0.0325f * (1.0f - 20.0f / 1.0f)));
-    OD_SET(OD_WEAPON_BASE, 0.0f); // Weapon Depth 0: at the screen, and the world keeps its separation
-    OD_SET(OD_WEAPON_SEP, 0.0f);
+    OD_SET(OD_WEAPON_DEPTH, 0.0f); // Weapon Depth 0: at the screen, and the world keeps its separation
     CHECK(hook_weapon_sep(NULL) == 0.0f);
     CHECK(near_float(hook_camera_sep(NULL), 0.065f));
+    OD_SET(OD_WEAPON_DEPTH, 7.0f); // nonsense stays in the slider's range
+    CHECK(near_float(hook_weapon_sep(NULL), 0.065f * FIXED_REAL_WEAPON));
+    OD_SET(OD_WEAPON_DEPTH, 0.0f);
     stereo.fadeChecked = 0; // the slider's field can't be trusted: all of it
-    CHECK(near_float(hook_weapon_sep(NULL), 0.065f * (1.0f - 20.0f / 1.0f)));
+    CHECK(near_float(hook_weapon_sep(NULL), 0.065f * FIXED_REAL_WEAPON));
 }
 
-TEST(the_weapon_convergence_follows_while_fixed_and_goes_back)
+TEST(fixed_mode_is_logged_when_it_goes_on_and_off)
 {
     stereo_begin();
-    stereo.weaponConvVar = (uint8_t *)f_weaponConv;
     stereo.fixed = 1;
     force_tick();
     hook_camera_sep(NULL);
-    CHECK(WEAPON_CONV_VALUE == 20.0f);
-    stereo.conv = 15.0f;
-    force_tick();
-    hook_camera_sep(NULL);
-    CHECK(WEAPON_CONV_VALUE == 15.0f);
     stereo.fixed = 0;
     force_tick();
     hook_camera_sep(NULL);
-    CHECK(WEAPON_CONV_VALUE == 0.5f);
     CHECK(strstr(ft_log, "fixed: on:") != NULL);
     CHECK(strstr(ft_log, "fixed: off:") != NULL);
 }
@@ -2604,23 +2483,19 @@ static void touch_later(const wchar_t *path, const FILETIME *seen)
 TEST(the_page_sets_fixed_mode_the_eye_gap_and_the_distance)
 {
     stereo_begin();
-    wchar_t dir[MAX_PATH], ini[MAX_PATH], mod[MAX_PATH];
+    wchar_t dir[MAX_PATH], mod[MAX_PATH];
     GetTempPathW(MAX_PATH, dir);
     wcscat(dir, L"bd3d-stereo-mod-test");
     CreateDirectoryW(dir, NULL);
-    _snwprintf(ini, MAX_PATH, L"%ls\\Braindance3D-Settings.ini", dir);
     _snwprintf(mod, MAX_PATH, L"%ls\\user.ini", dir);
     DeleteFileW(mod);
-    write_stereo_ini(ini, "[Stereo]\r\nWeaponDistance = 2\r\n");
     stereo_settings_load(dir);
     wcscpy(stereo.modIni, mod);
-    stereo.iniTime.dwLowDateTime = 0; // read again, with the test's file
     force_tick();
     hook_camera_sep(NULL);
     CHECK_EQ_INT(stereo.fixed, 0);    // nothing applied yet: the same defaults as the page
     CHECK(near_float(stereo.sep, FIXED_SEP_DEFAULT));
     CHECK(near_float(stereo.conv, 12.24745f));
-    CHECK(stereo.weaponDistance == 2.0f);
     CHECK(strstr(ft_log, "nothing applied on the page yet") != NULL);
     write_stereo_ini(mod, "[SomeOtherMod]\r\nFixed = true\r\n[BraindanceFixedStereo]\r\nFixed = true\r\n"
                           "EyeGapMm = 80.000000\r\nDisplaySize = 100.000000\r\n");
@@ -2629,7 +2504,6 @@ TEST(the_page_sets_fixed_mode_the_eye_gap_and_the_distance)
     CHECK_EQ_INT(stereo.fixed, 1);
     CHECK(near_float(stereo.sep, 0.08f));
     CHECK(near_float(stereo.conv, SCREEN_LARGEST));
-    CHECK(stereo.weaponDistance == 2.0f); // not on the page
     force_tick();
     ft_log[0] = 0;
     hook_camera_sep(NULL);                // nothing changed: not read again
@@ -2642,12 +2516,7 @@ TEST(the_page_sets_fixed_mode_the_eye_gap_and_the_distance)
     CHECK(near_float(stereo.sep, FIXED_SEP_DEFAULT)); // a bad value: the default
     CHECK(near_float(stereo.conv, 12.24745f));
     CHECK(strstr(ft_log, "[BraindanceFixedStereo] EyeGapMm = '9999'") != NULL);
-    write_stereo_ini(ini, "[Stereo]\r\nWeaponDistance = x\r\n");
-    touch_later(ini, &stereo.iniTime);
-    force_tick();
-    hook_camera_sep(NULL);
-    CHECK(stereo.weaponDistance == FIXED_WEAPON_DEFAULT);
-    DeleteFileW(ini);
+    CHECK(strstr(ft_log, "WeaponDistance") == NULL); // gone since 2.51
     DeleteFileW(mod);
     RemoveDirectoryW(dir);
 }
@@ -2806,47 +2675,6 @@ TEST(too_much_eye_gap_makes_far_things_need_diverging_eyes)
     CHECK(close_to(0.5f * width * stereo_parallax(0.13f, conv, TAN_FOV_80, NO_DEPTH), eye, 0.0001f));
 }
 
-TEST(the_flat_weapon_gets_the_parallax_of_something_at_its_distance)
-{
-    float distances[] = { 0.7f, 1.0f, 2.0f, 5.0f, 30.0f };
-    for (int i = 0; i < 5; i++) {
-        fixed_at(0.065f, 15.0f);
-        stereo.weaponDistance = distances[i];
-        fg.sepOrig = fake_weapon_sep;
-        rt_on(RT_PATH);
-        float flat = hook_weapon_sep(NULL); // flat: the slide is the whole of its parallax, sep / (2 * conv * tan)
-        float slide = flat / (2.0f * 15.0f * TAN_FOV_80);
-        float wanted = stereo_parallax(0.065f, 15.0f, TAN_FOV_80, distances[i]);
-        CHECK_MSG(close_to(slide, wanted, 0.00001f), "%.1f m: %.5f, not %.5f", distances[i], slide, wanted);
-    }
-}
-
-TEST(the_flat_weapon_at_the_screen_distance_doesnt_move)
-{
-    fixed_at(0.065f, 15.0f);
-    stereo.weaponDistance = 15.0f;
-    fg.sepOrig = fake_weapon_sep;
-    rt_on(RT_PATH);
-    CHECK(close_to(hook_weapon_sep(NULL), 0.0f, 0.00001f));
-}
-
-TEST(weapon_depth_moves_the_flat_weapon_from_the_screen_to_its_distance)
-{
-    float sep[5];
-    for (int i = 0; i <= 4; i++) {
-        fixed_at(0.065f, 15.0f);
-        fg.sepOrig = fake_weapon_sep;
-        rt_on(RT_PATH);
-        float depth = (float)i / 4.0f;
-        OD_SET(OD_WEAPON_BASE, depth * WEAPON_DEPTH_METRES);
-        OD_SET(OD_WEAPON_SEP, depth * WEAPON_DEPTH_METRES);
-        sep[i] = hook_weapon_sep(NULL);
-    }
-    CHECK(sep[0] == 0.0f);
-    CHECK(close_to(sep[4], 0.065f * (1.0f - 15.0f / 1.0f), 0.0001f)); // all of it at 1
-    for (int i = 1; i < 4; i++) CHECK(close_to(sep[i], sep[4] * (float)i / 4.0f, 0.0001f)); // in proportion between
-}
-
 TEST(the_depth_setting_scales_the_ipd_with_immersive_at_true_scale)
 {
     // The strengths in the game's preset table, and Depth 1.0.
@@ -2864,6 +2692,7 @@ TEST(depth_changes_the_weapon_with_the_world_and_keeps_the_ipd)
 {
     fixed_at(0.065f, 15.0f);
     fg.sepOrig = fake_weapon_sep;
+    fg.rtRule = 1;
     OD_SET(OD_DEPTH, 0.5f);
     CHECK(near_float(hook_weapon_sep(NULL), 0.0325f * FIXED_REAL_WEAPON));
     CHECK(stereo.sep == 0.065f);
@@ -2887,8 +2716,8 @@ TEST(the_real_weapon_gets_about_10_mm_at_immersive)
 {
     fixed_at(0.065f, 15.0f);
     fg.sepOrig = fake_weapon_sep;
-    OD_SET(OD_WEAPON_BASE, 0.3f * WEAPON_DEPTH_METRES);
-    OD_SET(OD_WEAPON_SEP, 0.3f * WEAPON_DEPTH_METRES);
+    fg.rtRule = 1;
+    OD_SET(OD_WEAPON_DEPTH, 0.3f);
     CHECK(close_to(1000.0f * hook_weapon_sep(NULL), 9.75f, 0.05f));
 }
 
@@ -2935,11 +2764,10 @@ TEST(ctrl_f8_turns_fixed_over_once_a_press)
 TEST(ctrl_f8_shows_at_once)
 {
     stereo_begin();
-    stereo.weaponConvVar = (uint8_t *)f_weaponConv;
     hook_camera_sep(NULL); // the once-a-second work is done for now
     stereo_key(1);
     CHECK(near_float(hook_camera_sep(NULL), 0.065f));
-    CHECK(WEAPON_CONV_VALUE == 20.0f);
+    CHECK(hook_camera_conv(NULL) == 20.0f);
     CHECK(strstr(ft_log, "fixed: on:") != NULL);
 }
 
@@ -2962,7 +2790,6 @@ TEST(without_the_settings_file_fixed_stays_off)
     CHECK_EQ_INT(stereo.fixed, 0);
     CHECK(near_float(stereo.sep, FIXED_SEP_DEFAULT)); // Ctrl+F8 still has sane values to work with
     CHECK(near_float(stereo.conv, 12.24745f));
-    CHECK(stereo.weaponDistance == FIXED_WEAPON_DEFAULT);
     stereo_key(1);
     CHECK(near_float(hook_camera_conv(NULL), 12.24745f));
 }
@@ -3010,22 +2837,23 @@ TEST(the_camera_hooks_attach_after_their_checks)
     CHECK_EQ_INT(attach_stereo(NULL, &f_hooking, stereo_resolve), 1);
     CHECK_EQ_INT(f_attached, 3);
     CHECK_EQ_INT(stereo.fadeChecked, 1);
-    CHECK_EQ_PTR(stereo.weaponConvVar, (uint8_t *)f_weaponConv);
+    CHECK_EQ_PTR((void *)stereo.sepOrig, f_sepGetter);
+    CHECK_EQ_PTR((void *)stereo.convOrig, f_convGetter);
     CHECK_EQ_PTR(stereo.renderer, &f_rendererVar);
     CHECK(strstr(ft_log, "fixed: stereo update hooked") != NULL);
 }
 
-TEST(a_changed_thunk_or_getter_attaches_nothing)
+TEST(a_changed_getter_attaches_nothing)
 {
     for (int k = 0; k < 4; k++) {
         stereo_begin();
         memset(&stereo, 0, sizeof(stereo));
         fake_stereo_game();
         switch (k) {
-        case 0: f_sepThunk[0] = 0x90; break;
-        case 1: f_convGetter[22] = 0x90; break;
-        case 2: put_rel32(f_convThunk + 7, f_od); break;                       // another global
-        case 3: put_rel32(f_sepThunk + CAMERA_THUNK_JMP + 5, f_convGetter); break; // another getter
+        case 0: f_sepGetter[0] = 0x90; break;
+        case 1: f_convGetter[37] = 0x70; break;                                  // another field
+        case 2: put_rel32(f_convGetter + GETTER_RENDERER + 7, f_od); break;      // another global
+        case 3: memcpy(f_sepGetter, f_convGetter, sizeof(f_sepGetter)); break; // the other getter
         }
         CHECK_MSG(attach_stereo(NULL, &f_hooking, stereo_resolve) == 0, "case %d attached", k);
         CHECK_EQ_INT(f_attached, 0);
@@ -3051,19 +2879,28 @@ TEST(the_extras_are_lost_one_at_a_time)
     memset(&stereo, 0, sizeof(stereo));
     fake_stereo_game();
     f_update[0] = 0x90;
-    f_body[0xC3A] = 0x90;
-    f_weaponConv[VAR_NAME / 8] = "SomethingElse";
     CHECK_EQ_INT(attach_stereo(NULL, &f_hooking, stereo_resolve), 1);
     CHECK_EQ_INT(f_attached, 2);
-    CHECK_EQ_INT(stereo.fadeChecked, 0);
-    CHECK(stereo.weaponConvVar == NULL);
+    CHECK_EQ_INT(stereo.fadeChecked, 1); // the aim flag is further in
     CHECK(strstr(ft_log, "no field of view in the log") != NULL);
+    for (int k = 0; k < 3; k++) {
+        stereo_begin();
+        memset(&stereo, 0, sizeof(stereo));
+        fake_stereo_game();
+        if (k == 0) f_update[0xD0 + 10] = 0x60;   // the aim flag elsewhere
+        if (k == 1) f_settings[0x39 + 24] = 0x68; // Depth elsewhere
+        if (k == 2) f_settings[0x82 + 5] = 0x74;  // Weapon Depth elsewhere
+        CHECK_MSG(attach_stereo(NULL, &f_hooking, stereo_resolve) == 1, "case %d", k);
+        CHECK_MSG(f_attached == 3, "case %d", k);
+        CHECK_MSG(stereo.fadeChecked == 0, "case %d", k);
+        CHECK(strstr(ft_log, "the aim flag, Depth or Weapon Depth isn't where expected") != NULL);
+    }
 }
 
 // Called the way the game does: the stub notes the tangent from the stack and jumps on, every register as it was.
 extern void bd3d_stub_test_call(float tan2);
 __asm__(".text\n.globl bd3d_stub_test_call\nbd3d_stub_test_call:\n"
-        "sub $0x48, %rsp\nmovss %xmm0, 0x30(%rsp)\nmov $0x1234, %rax\ncall bd3d_stub_stereo_update\nadd $0x48, %rsp\nret\n");
+        "sub $0x48, %rsp\nmovss %xmm0, 0x38(%rsp)\nmov $0x1234, %rax\ncall bd3d_stub_stereo_update\nadd $0x48, %rsp\nret\n");
 static volatile uint64_t f_rax;
 __asm__(".text\nbd3d_fake_update:\nmov %rax, f_rax(%rip)\nret\n");
 extern char bd3d_fake_update[];
@@ -3080,13 +2917,16 @@ TEST(the_stub_notes_the_tangent_and_goes_on)
 
 // ===================================================================================== full side by side
 
-// The camera build as the 2.5 exe has it (f_buildCode).
+// The camera build as the 2.51 exe has it.
+static uint8_t f_buildCode[CAMERA_BUILD_SIZE];
+#define AT_CAMERA_EYE 0x443
+#define AT_CAMERA_EYE_ASPECT 0x4CF
 static void fake_full_game(void)
 {
     memset(f_buildCode, 0xCC, sizeof(f_buildCode));
     put(f_buildCode, AOB_CAMERA_BUILD);
-    put(f_buildCode + 587, AOB_CAMERA_EYE);
-    put(f_buildCode + 708, AOB_CAMERA_EYE_ASPECT);
+    put(f_buildCode + AT_CAMERA_EYE, AOB_CAMERA_EYE);
+    put(f_buildCode + AT_CAMERA_EYE_ASPECT, AOB_CAMERA_EYE_ASPECT);
 }
 
 static uintptr_t full_resolve(uint32_t hash)
@@ -3115,7 +2955,6 @@ static void fs_begin(void)
     fake_full_game();
     framegen_set_output(OUTPUT_SBS);
     fg.sbsVar = (const uint8_t *)f_sbsVar;
-    fg.cameraBuild = (CameraBuildFn)(void *)f_buildCode; // the plane rebuild calls the same camera build
     uint8_t *build;
     CHECK_EQ_INT(check_full_sbs(full_resolve, &build), 1);
     CHECK_EQ_PTR(build, f_buildCode);
@@ -3162,7 +3001,6 @@ TEST(full_sbs_isnt_hooked_when_the_game_code_changed)
         "the camera build: start doesn't match",
         "the camera build: the eye branch isn't there",
         "the eye's aspect isn't read where expected",
-        "the camera build isn't the one the plane rebuild calls",
         "the camera build didn't resolve into the game exe",
     };
     for (int c = 0; c < (int)(sizeof(logs) / sizeof(logs[0])); c++) {
@@ -3172,10 +3010,9 @@ TEST(full_sbs_isnt_hooked_when_the_game_code_changed)
         switch (c) {
         case 0: fg.sbsVar = NULL; break;
         case 1: f_buildCode[0] = 0x90; break;
-        case 2: f_buildCode[587] = 0x90; break;
-        case 3: f_buildCode[708] = 0x90; break;
-        case 4: fg.cameraBuild = (CameraBuildFn)(void *)f_rebuild; break;
-        case 5: resolve = fake_resolve; break; // the hash doesn't resolve
+        case 2: f_buildCode[AT_CAMERA_EYE] = 0x90; break;
+        case 3: f_buildCode[AT_CAMERA_EYE_ASPECT + 9] = 0x2C; break; // another field
+        case 4: resolve = fake_resolve; break; // the hash doesn't resolve
         }
         uint8_t *build;
         CHECK_MSG(check_full_sbs(resolve, &build) == 0, "case %d", c);
@@ -3490,20 +3327,37 @@ TEST(loading_thunk_has_unwind_info)
 
 // ===================================================================================== the HUD in a full SBS window
 
-static uint8_t f_resizeCode[LAYER_RESIZE_SIZE], f_targetCode[LAYER_TARGET_SIZE], f_uploadCode[CB_UPLOAD_SIZE];
-static uint8_t f_constsCode[CAMERA_CONSTS_SIZE];
+static uint8_t f_resizeCode[LAYER_RESIZE_SIZE], f_targetCode[LAYER_TARGET_SIZE], f_mapCode[CB_MAP_SIZE];
+static uint8_t f_constsCode[CAMERA_CONSTS_SIZE], f_canvasCode[CANVAS_CONSTS_SIZE];
+#define AT_CONSTS_CANVAS 0xE45
+#define AT_CONSTS_UPLOAD 0xE72
+#define AT_CONSTS_COPY 0xEB0
+#define AT_CANVAS_MATRIX 0xC6     // where 2.51 has them
+#define AT_CANVAS_MATRIX_W 0xE7
+#define AT_CANVAS_ROW 0x12A
+#define AT_CANVAS_ARGS 0x1D9
+#define AT_CANVAS_SIZE 0x1FD      // in the arguments' pattern
+#define AT_CANVAS_UPLOAD (AT_CANVAS_ARGS + 73) // right after it
+#define AT_CANVAS_EYE (AT_CANVAS_UPLOAD + 0x5A) // the eye kind's store, in it
+#define AT_CANVAS_COPY 0x28D
 static void *f_gameView[2] = { (void *)1, (void *)2 }; // the UI view a tick comes with
 static _Alignas(16) uint8_t f_stereoSetting[0x80];  // the 3D Mode setting
-static int f_resizes, f_targets, f_uploads;
+static int f_resizes, f_targets, f_maps;
 static int32_t f_lastWidth;
 static void *f_lastTarget;
-static float f_uploaded[INK_CAMERA_BYTES / 4];
 static const LayerTick *f_lastTick;
 static LayerTick f_tickSeen;
+// The camera constants builder's frame: its block at the bottom, the buffer handle it maps CONSTS_BLOCK_FROM_BUFFER up.
+static _Alignas(16) uint8_t f_frame[CONSTS_BLOCK_FROM_BUFFER + 16];
+static _Alignas(16) uint8_t f_mapped[INK_CAMERA_BYTES]; // where the map says to copy to
+static void *f_mapBuffer;
+static uintptr_t f_mapRdx;
+static uint32_t f_mapOffset, f_mapSize;
+static void *frame_buffer(void) { return f_frame + CONSTS_BLOCK_FROM_BUFFER; }
 
-static uint8_t *fake_stereo_var(uint64_t group, uint64_t name)
+static void *fake_stereo_find(void *group, uint64_t name)
 {
-    return group == cname("/video/display") && name == cname("Odyssey3D_StereoEnabled") ? f_stereoSetting : NULL;
+    return group == f_displayGroup && name == cname("Odyssey3D_StereoEnabled") ? f_stereoSetting : NULL;
 }
 static int64_t fake_resize_orig(uint8_t *layer, int32_t w, int32_t h)
 {
@@ -3526,11 +3380,14 @@ static int64_t fake_target_orig(uint8_t *layer, int32_t w, int32_t h, void *targ
 // The layer's own slots, as the game's are: the hooked functions.
 static int64_t slot_resize(uint8_t *layer, int32_t w, int32_t h) { return hook_layer_resize(layer, w, h); }
 static int64_t slot_target(uint8_t *layer, int32_t w, int32_t h, void *t) { return hook_layer_target(layer, w, h, t); }
-static void fake_upload(uint32_t slot, uint32_t size, const void *data)
+static void *fake_map(void *buffer, uintptr_t rdx, uint32_t offset, uint32_t size)
 {
-    (void)slot;
-    f_uploads++;
-    memcpy(f_uploaded, data, size < sizeof(f_uploaded) ? size : sizeof(f_uploaded));
+    f_maps++;
+    f_mapBuffer = buffer;
+    f_mapRdx = rdx;
+    f_mapOffset = offset;
+    f_mapSize = size;
+    return f_mapped;
 }
 static int64_t fake_tick_seen(uint8_t *layer, const LayerTick *tick, void *jobs)
 {
@@ -3546,8 +3403,9 @@ static uintptr_t hud_resolve(uint32_t hash)
     switch (hash) {
     case HASH_LAYER_RESIZE: return (uintptr_t)f_resizeCode;
     case HASH_LAYER_TARGET: return (uintptr_t)f_targetCode;
-    case HASH_CB_UPLOAD: return (uintptr_t)f_uploadCode;
+    case HASH_CB_MAP: return (uintptr_t)f_mapCode;
     case HASH_CAMERA_CONSTS: return (uintptr_t)f_constsCode;
+    case HASH_CANVAS_CONSTS: return (uintptr_t)f_canvasCode;
     }
     return loading_resolve(hash);
 }
@@ -3556,15 +3414,25 @@ static void fake_hud_game(void)
 {
     memset(f_resizeCode, 0xCC, sizeof(f_resizeCode));
     memset(f_targetCode, 0xCC, sizeof(f_targetCode));
-    memset(f_uploadCode, 0xCC, sizeof(f_uploadCode));
+    memset(f_mapCode, 0xCC, sizeof(f_mapCode));
     memset(f_constsCode, 0xCC, sizeof(f_constsCode));
     put(f_resizeCode, AOB_LAYER_RESIZE);
     put(f_resizeCode + 0x5D, AOB_LAYER_RESIZE_SAME);
     put(f_targetCode, AOB_LAYER_TARGET);
-    put(f_targetCode + 0x33, AOB_LAYER_TARGET_SIZE);
-    put(f_uploadCode, AOB_CB_UPLOAD);
-    put(f_constsCode + 0xB7C, AOB_CONSTS_CANVAS);
-    put_rel32(put(f_constsCode + 0xBA9, AOB_CONSTS_UPLOAD) + 4, f_uploadCode);
+    put(f_targetCode + 0x38, AOB_LAYER_TARGET_SIZE);
+    put(f_mapCode, AOB_CB_MAP);
+    put(f_constsCode, AOB_CAMERA_CONSTS);
+    put(f_constsCode + AT_CONSTS_CANVAS, AOB_CONSTS_CANVAS);
+    put_rel32(put(f_constsCode + AT_CONSTS_UPLOAD, AOB_CONSTS_UPLOAD) + 4, f_mapCode);
+    put(f_constsCode + AT_CONSTS_COPY, AOB_CONSTS_COPY);
+    memset(f_canvasCode, 0xCC, sizeof(f_canvasCode));
+    put(f_canvasCode, AOB_CANVAS_CONSTS);
+    put(f_canvasCode + AT_CANVAS_MATRIX, AOB_CANVAS_MATRIX);
+    put(f_canvasCode + AT_CANVAS_MATRIX_W, AOB_CANVAS_MATRIX_W);
+    put(f_canvasCode + AT_CANVAS_ROW, AOB_CANVAS_ROW);
+    put(f_canvasCode + AT_CANVAS_ARGS, AOB_CANVAS_ARGS);
+    put_rel32(put(f_canvasCode + AT_CANVAS_UPLOAD, AOB_CANVAS_UPLOAD) + 4, f_mapCode);
+    put(f_canvasCode + AT_CANVAS_COPY, AOB_CANVAS_COPY);
 }
 
 // A full SBS session (Output Auto) in a 5120x1440 window with 3D Mode on and the HUD group checked; the originals are
@@ -3575,14 +3443,16 @@ static void hd_begin(void)
     memset(&hud, 0, sizeof(hud));
     fake_hud_game();
     framegen_set_output(OUTPUT_SBS);
-    fg.boolVar = fake_stereo_var;
+    fg.boolFind = fake_stereo_find;
     memset(f_stereoSetting, 0, sizeof(f_stereoSetting));
     f_stereoSetting[BOOL_SETTING_VALUE] = 1;
     uint8_t *t[3];
     CHECK_EQ_INT(check_hud(hud_resolve, t), 1);
     CHECK_EQ_PTR(t[0], f_resizeCode);
     CHECK_EQ_PTR(t[1], f_targetCode);
-    CHECK_EQ_PTR(t[2], f_uploadCode);
+    CHECK_EQ_PTR(t[2], f_mapCode);
+    CHECK(hud.mapReturn == (uintptr_t)(f_constsCode + AT_CONSTS_COPY));
+    CHECK(hud.canvasReturn == (uintptr_t)(f_canvasCode + AT_CANVAS_COPY));
     CHECK_EQ_PTR(hud.resizeFn, f_resizeCode);
     CHECK_EQ_PTR(hud.targetFn, f_targetCode);
     hud.resizeFn = (const void *)slot_resize; // the layer's slots hold the hooked functions (here: these stand-ins)
@@ -3590,7 +3460,7 @@ static void hd_begin(void)
     hud.on = 1;
     hud.resizeOrig = fake_resize_orig;
     hud.targetOrig = fake_target_orig;
-    hud.uploadOrig = fake_upload;
+    hud.mapOrig = fake_map;
     loading.tickOrig = fake_tick_seen;
     f_vtHud[LAYER_SLOT_RESIZE] = (void *)slot_resize;
     f_vtHud[LAYER_SLOT_TARGET] = (void *)slot_target;
@@ -3598,7 +3468,7 @@ static void hd_begin(void)
     ((float *)(f_layerHud + LAYER_SIZE))[0] = 5120.0f;
     ((float *)(f_layerHud + LAYER_SIZE))[1] = 1440.0f;
     *(void **)(f_layerHud + LAYER_TARGET) = f_stereoSetting; // any pointer: the layer's target
-    f_resizes = f_targets = f_uploads = 0;
+    f_resizes = f_targets = f_maps = 0;
     f_lastTick = NULL;
 }
 
@@ -3608,14 +3478,36 @@ TEST(check_hud_finds_its_functions_or_says_why_not)
 {
     hd_begin();
     uint8_t *t[3];
-    f_constsCode[0xBA9 + aob_len(AOB_CONSTS_UPLOAD)] ^= 1; // the block goes somewhere else
+    f_constsCode[AT_CONSTS_UPLOAD + aob_len(AOB_CONSTS_UPLOAD)] ^= 1; // the call goes somewhere else
     CHECK_EQ_INT(check_hud(hud_resolve, t), 0);
-    CHECK(strstr(ft_log, "hud: the camera constants: the camera block isn't uploaded where expected (game update?): "
+    CHECK(strstr(ft_log, "hud: the camera constants: the camera block isn't mapped where expected (game update?): "
                          "not hooked") != NULL);
-    hd_begin();
-    f_uploadCode[3] = 0x90;
-    CHECK_EQ_INT(check_hud(hud_resolve, t), 0);
-    CHECK(strstr(ft_log, "hud: the constant upload: start doesn't match") != NULL);
+    struct { uint8_t *at; uint8_t byte; const char *log; } cases[] = {
+        { f_mapCode + 3, 0x90, "hud: the constant buffer map: start doesn't match" },
+        { f_mapCode + 49, 0x52, "hud: the constant buffer map: start doesn't match" }, // it reads rdx first
+        { f_constsCode + 28, 0x10, "hud: the camera constants: start doesn't match" }, // another frame
+        { f_constsCode + AT_CONSTS_CANVAS + 3, 0x68, "the canvas size isn't stored where expected" },
+        { f_constsCode + AT_CONSTS_UPLOAD + 10, 0x20, "the camera block isn't mapped where expected" },
+        { f_constsCode + AT_CONSTS_COPY + 13, 0x60, "the block isn't copied from where expected" },
+        { f_canvasCode + 17, 0xFE, "hud: the canvas constants: start doesn't match" }, // another frame
+        { f_canvasCode + AT_CANVAS_MATRIX + 4, 0xC2, "hud: the canvas constants: the canvas matrix isn't built where" },
+        { f_canvasCode + AT_CANVAS_ROW + 4, 0x30, "hud: the canvas constants: the canvas matrix isn't built where" },
+        { f_canvasCode + AT_CANVAS_SIZE + 3, 0x20, "hud: the canvas constants: the canvas size isn't stored where" },
+        { f_canvasCode + AT_CANVAS_MATRIX_W + 4, 0xD1, "hud: the canvas constants: the canvas matrix isn't built where" },
+        { f_canvasCode + AT_CANVAS_ARGS + 2, 0x61, "hud: the canvas constants: the canvas block isn't mapped where" },
+        { f_canvasCode + AT_CANVAS_ARGS + 32, 0x10, "hud: the canvas constants: the canvas block isn't mapped where" },
+        { f_canvasCode + AT_CANVAS_UPLOAD + 3, 0x8D, "hud: the canvas constants: the canvas block isn't mapped where" },
+        { f_canvasCode + AT_CANVAS_EYE + 2, 0x70, "hud: the canvas constants: the canvas block isn't mapped where" },
+        { f_canvasCode + AT_CANVAS_UPLOAD + aob_len(AOB_CANVAS_UPLOAD), 0x00,
+          "hud: the canvas constants: the canvas block isn't mapped where" }, // the call goes somewhere else
+        { f_canvasCode + AT_CANVAS_COPY + 13, 0x30, "hud: the canvas constants: the block isn't copied from where" },
+    };
+    for (int k = 0; k < (int)(sizeof(cases) / sizeof(cases[0])); k++) {
+        hd_begin();
+        *cases[k].at = cases[k].byte;
+        CHECK_MSG(check_hud(hud_resolve, t) == 0, "case %d", k);
+        CHECK_MSG(strstr(ft_log, cases[k].log) != NULL, "case %d: no \"%s\" in:\n%s", k, cases[k].log, ft_log);
+    }
     hd_begin();
     loading.tickOrig = NULL;
     CHECK_EQ_INT(check_hud(hud_resolve, t), 0);
@@ -3662,7 +3554,7 @@ TEST(the_hud_is_hooked_whole_or_not_at_all)
     CHECK_EQ_INT(attach_hud(NULL, &f_hooking, hud_resolve), 1);
     CHECK_EQ_INT(f_attached, 3);
     CHECK_EQ_INT((int)hud.on, 1);
-    CHECK(strstr(ft_log, "hud: layer resize, layer target and constant upload hooked") != NULL);
+    CHECK(strstr(ft_log, "hud: layer resize, layer target and constant buffer map hooked") != NULL);
 }
 
 TEST(the_hud_is_laid_out_one_eye_wide_in_full_sbs_with_3d_mode_on)
@@ -3694,7 +3586,7 @@ TEST(the_hud_keeps_the_windows_layout_in_half_sbs_or_2d)
     hook_layer_resize(f_layerHud, 5120, 1440);
     CHECK_EQ_INT(f_lastWidth, 5120);
     framegen_set_output(OUTPUT_SBS);
-    fg.boolVar = NULL; // the setting can't be found: never one eye wide
+    fg.boolFind = NULL; // the setting can't be found: never one eye wide
     hud.stereoVar = NULL;
     hud.stereoSearched = 0;
     hook_layer_resize(f_layerHud, 5120, 1440);
@@ -3779,7 +3671,6 @@ TEST(the_layer_tick_reads_the_settings_again_so_output_switches_anywhere)
     _snwprintf(mod, MAX_PATH, L"%ls\\user.ini", dir);
     write_stereo_ini(mod, "[BraindanceFixedStereo]\r\nOutput = Auto\r\n");
     wcscpy(stereo.modIni, mod);
-    stereo.ini[0] = 0;
     stereo.busy = 0;
     framegen_set_output_auto(OUTPUT_SBS);
     stereo_read_settings(); // what start-up read
@@ -3833,66 +3724,221 @@ TEST(a_hud_laid_out_over_the_window_is_ticked_as_the_game_has_it)
     CHECK(f_lastTick == &t);
 }
 
-// A camera block as the camera constants builder uploads it: ink's canvas matrix in floats 0, 32, 48, 64 and 112.
-static float f_block[INK_CAMERA_BYTES / 4];
-static const float *ink_block(float w, float h, int eye)
+// A camera block as the camera constants builder maps it, in its frame: ink's canvas matrix in floats 0, 32, 48, 64
+// and 112.
+static float *ink_block(float w, float h, int eye)
 {
-    memset(f_block, 0, sizeof(f_block));
+    float *block = (float *)f_frame;
+    memset(f_frame, 0, sizeof(f_frame));
     const float m[16] = { 2.0f / w, 0, 0, -1, 0, -2.0f / h, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1 };
     const int at[5] = { 0, 32, 48, 64, 112 };
-    for (int i = 0; i < 5; i++) memcpy(f_block + at[i], m, sizeof(m));
-    f_block[16] = 0.5f; // something else
-    f_block[INK_CAMERA_CANVAS] = w;
-    f_block[INK_CAMERA_CANVAS + 1] = h;
-    *(int32_t *)((uint8_t *)f_block + INK_CAMERA_EYE) = eye;
-    return f_block;
+    for (int i = 0; i < 5; i++) memcpy(block + at[i], m, sizeof(m));
+    block[16] = 0.5f; // something else
+    block[INK_CAMERA_CANVAS] = w;
+    block[INK_CAMERA_CANVAS + 1] = h;
+    *(int32_t *)((uint8_t *)block + INK_CAMERA_EYE) = eye;
+    *(float *)((uint8_t *)block + 848) = 0.065f; // the camera's eye separation, where 2.5 had the eye
+    return block;
 }
+
+// The builder's map of its block.
+#define F_RDX 0x5151515151515151ull // the builder's rdx, which the map gets as it is
+static void *map_block(void) { return hook_cb_map(frame_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn); }
 
 TEST(an_eye_canvas_camera_maps_half_the_canvas_to_the_eye)
 {
     hd_begin();
     hud.oneEye = 1;
-    hook_cb_upload(5, INK_CAMERA_BYTES, ink_block(5120.0f, 1440.0f, 2));
-    CHECK_EQ_INT(f_uploads, 1);
+    const float *b = ink_block(5120.0f, 1440.0f, 2);
+    CHECK_EQ_PTR(map_block(), f_mapped);
+    CHECK_EQ_INT(f_maps, 1);
+    CHECK_EQ_PTR(f_mapBuffer, frame_buffer());
+    CHECK(f_mapRdx == F_RDX);
+    CHECK(f_mapOffset == 0 && f_mapSize == INK_CAMERA_BYTES);
     const int at[5] = { 0, 32, 48, 64, 112 };
     for (int i = 0; i < 5; i++) {
-        const float *m = f_uploaded + at[i];
+        const float *m = b + at[i];
         CHECK_NEAR(m[0] * 0.0f + m[3], -1.0f, 1e-6);    // x 0: the eye's left edge
         CHECK_NEAR(m[0] * 2560.0f + m[3], 1.0f, 1e-5);  // x 2560 (one eye): its right edge
         CHECK_NEAR(m[5], -2.0f / 1440.0f, 1e-9);        // y as it was
         CHECK_NEAR(m[7], 1.0f, 0);
     }
-    CHECK_NEAR(f_uploaded[16], 0.5f, 0);
-    CHECK_NEAR(f_uploaded[INK_CAMERA_CANVAS], 5120.0f, 0);
-    CHECK_NEAR(f_block[0], 2.0f / 5120.0f, 0); // the game's block itself isn't changed
-    CHECK(strstr(ft_log, "hud: first eye canvas camera widened (right eye, canvas 5120x1440, 5 copies of its matrix)") != NULL);
+    CHECK_NEAR(b[16], 0.5f, 0);
+    CHECK_NEAR(b[INK_CAMERA_CANVAS], 5120.0f, 0);
+    CHECK_NEAR(*(const float *)((const uint8_t *)b + 848), 0.065f, 0);
+    CHECK(strstr(ft_log, "hud: first eye canvas camera widened (right eye, from the camera constants builder, canvas 5120x1440, the builder's field "
+                         "5120x1440, 5 copies of its matrix)") != NULL);
 }
 
-TEST(other_constant_blocks_go_up_as_they_are)
+// 2.51's UI passes: the canvas constants builder's block, its handle CANVAS_BLOCK_FROM_BUFFER above it in its frame.
+static void *canvas_buffer(void) { return f_frame + CANVAS_BLOCK_FROM_BUFFER; }
+
+TEST(the_canvas_builders_eye_block_is_widened_too)
 {
     hd_begin();
     hud.oneEye = 1;
-    const float *b = ink_block(5120.0f, 1440.0f, 0); // a flat frame (a menu): the centre draws it
-    hook_cb_upload(5, INK_CAMERA_BYTES, b);
-    CHECK_NEAR(f_uploaded[0], 2.0f / 5120.0f, 0);
-    b = ink_block(3840.0f, 2160.0f, 1); // half SBS
-    hook_cb_upload(5, INK_CAMERA_BYTES, b);
-    CHECK_NEAR(f_uploaded[0], 2.0f / 3840.0f, 0);
-    b = ink_block(512.0f, 512.0f, 1); // a HUD slot's own small canvas
-    hook_cb_upload(5, INK_CAMERA_BYTES, b);
-    CHECK_NEAR(f_uploaded[0], 2.0f / 512.0f, 0);
-    b = ink_block(5120.0f, 1440.0f, 1);
-    f_block[1] = 0.1f; // not the flat canvas matrix (a world camera)
-    hook_cb_upload(5, INK_CAMERA_BYTES, b);
-    CHECK_NEAR(f_uploaded[0], 2.0f / 5120.0f, 0);
-    b = ink_block(5120.0f, 1440.0f, 1);
-    hook_cb_upload(5, 0x100, b); // another size
-    CHECK_NEAR(f_uploaded[0], 2.0f / 5120.0f, 0);
+    const float *b = ink_block(2560.0f, 720.0f, 1);
+    CHECK_EQ_PTR(hook_cb_map(canvas_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.canvasReturn), f_mapped);
+    CHECK_EQ_PTR(f_mapBuffer, canvas_buffer());
+    CHECK(f_mapRdx == F_RDX);
+    const int at[5] = { 0, 32, 48, 64, 112 };
+    for (int i = 0; i < 5; i++) {
+        CHECK_NEAR(b[at[i]] * 0.0f + b[at[i] + 3], -1.0f, 1e-6);
+        CHECK_NEAR(b[at[i]] * 1280.0f + b[at[i] + 3], 1.0f, 1e-5);
+    }
+    CHECK(strstr(ft_log, "hud: first eye canvas camera widened (left eye, from the canvas constants builder, canvas "
+                         "2560x720, the builder's field 2560x720, 5 copies of its matrix)") != NULL);
+    // Its flat passes (eye kind 0) aren't, and once one was widened, that isn't news.
+    b = ink_block(2560.0f, 720.0f, 0);
+    hook_cb_map(canvas_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.canvasReturn);
+    CHECK_NEAR(b[0], 2.0f / 2560.0f, 0);
+    CHECK(strstr(ft_log, "has eye 0") == NULL);
+    // The canvas builder's map isn't another caller.
+    CHECK(strstr(ft_log, "a 0x360-byte map called from") == NULL);
+}
+
+// The block as the builder may have it for an eye's UI pass: the canvas matrix over the window, whatever the builder's
+// own canvas field holds (the size of the target it draws into, which may be one eye's), and whatever the z row is.
+TEST(the_canvas_is_the_matrixs_own_whatever_the_builders_field_says)
+{
+    hd_begin();
+    hud.oneEye = 1;
+    float *b = ink_block(5120.0f, 1440.0f, 1);
+    b[INK_CAMERA_CANVAS] = 2560.0f; // one eye's target
+    const int at[5] = { 0, 32, 48, 64, 112 };
+    for (int i = 0; i < 5; i++) { b[at[i] + 10] = 0.0f; b[at[i] + 11] = 0.5f; } // a z of 0.5
+    map_block();
+    for (int i = 0; i < 5; i++) {
+        const float *m = b + at[i];
+        CHECK_NEAR(m[0] * 2560.0f + m[3], 1.0f, 1e-5); // one eye wide fills the eye
+        CHECK_NEAR(m[11], 0.5f, 0);
+    }
+    CHECK(strstr(ft_log, "canvas 5120x1440, the builder's field 2560x1440") != NULL);
+    // y up instead of down: the same canvas
+    b = ink_block(5120.0f, 1440.0f, 2);
+    for (int i = 0; i < 5; i++) { b[at[i] + 5] = 2.0f / 1440.0f; b[at[i] + 7] = -1.0f; }
+    map_block();
+    CHECK_NEAR(b[0] * 2560.0f + b[3], 1.0f, 1e-5);
+    CHECK_NEAR(b[5], 2.0f / 1440.0f, 0);
+}
+
+static void *canvas_map(void) { return hook_cb_map(canvas_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.canvasReturn); }
+
+TEST(a_block_left_alone_while_one_eye_wide_says_why_once)
+{
+    hd_begin();
+    hud.oneEye = 1;
+    // Eye 0: the canvas builder's only (once), for a full SBS canvas; the camera builder's isn't news.
+    ink_block(5120.0f, 1440.0f, 0);
+    map_block();
+    CHECK(strstr(ft_log, "has eye 0") == NULL);
+    canvas_map();
+    canvas_map();
+    CHECK(strstr(ft_log, "hud: a canvas camera block from the canvas constants builder (canvas 5120x1440, the builder's "
+                         "field 5120x1440) has eye 0, not 1 or 2, and none was widened yet: not widened") != NULL);
+    const char *first = strstr(ft_log, "has eye 0");
+    CHECK(first && !strstr(first + 1, "has eye 0")); // once
+    hd_begin();
+    hud.oneEye = 1;
+    ink_block(1920.0f, 1080.0f, 0); // a 16:9 canvas: not a HUD pass that should have been widened
+    canvas_map();
+    CHECK(strstr(ft_log, "has eye 0") == NULL);
+    // Another canvas, and no block: per builder, naming it.
+    ink_block(1920.0f, 1080.0f, 1);
+    map_block();
+    canvas_map();
+    CHECK(strstr(ft_log, "hud: an eye's canvas camera block from the camera constants builder (left eye) has a 1920x1080 "
+                         "canvas (the builder's field 1920x1080), not a full SBS window with 3D Mode on: not widened"));
+    CHECK(strstr(ft_log, "hud: an eye's canvas camera block from the canvas constants builder (left eye) has a 1920x1080 "
+                         "canvas (the builder's field 1920x1080), not a full SBS window with 3D Mode on: not widened"));
+    hook_cb_map(canvas_buffer(), F_RDX, 0, 0x100, hud.canvasReturn);
+    CHECK(strstr(ft_log, "hud: the canvas constants builder mapped no block of its own here: not widened") != NULL);
+    // World cameras: not logged; the camera builder's aren't counted, the canvas builder's are.
+    float *b = ink_block(5120.0f, 1440.0f, 1);
+    b[1] = 0.1f;
+    for (int i = 0; i < MAP_SUMMARY_AFTER; i++) map_block();
+    CHECK(strstr(ft_log, "blocks seen while") == NULL);
+    for (int i = 0; i < MAP_SUMMARY_AFTER - 4; i++) canvas_map();
+    CHECK(strstr(ft_log, "blocks seen while") == NULL);
+    // The 2000th is another kind: the counts, with the last world camera's row, not this block's.
+    ink_block(1920.0f, 1080.0f, 2);
+    canvas_map();
+    CHECK(strstr(ft_log, "hud: 2000 of the canvas constants builder's blocks seen while the HUD is one eye wide, none "
+                         "widened: 1996 not a canvas camera (the last's first row 0.000390625 0.1 0 -1, eye 1), 1 with "
+                         "another eye, 2 not a full SBS canvas, 1 without a block") != NULL);
+    // Another caller's 0x360-byte map: said once.
+    hook_cb_map(frame_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn + 1);
+    hook_cb_map(frame_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn + 2);
+    first = strstr(ft_log, "a 0x360-byte map called from");
+    CHECK(first && !strstr(first + 1, "a 0x360-byte map called from"));
+    // The HUD laid out over the window: nothing is said.    // The HUD laid out over the window: nothing is said.
+    hd_begin();
+    hud.oneEye = 0;
+    ink_block(5120.0f, 1440.0f, 0);
+    map_block();
+    canvas_map();
+    CHECK(strstr(ft_log, "not widened") == NULL);
+}
+
+TEST(other_constant_blocks_are_mapped_as_they_are)
+{
+    hd_begin();
+    hud.oneEye = 1;
+    ink_block(5120.0f, 1440.0f, 0); // a flat frame (a menu): the centre draws it
+    map_block();
+    CHECK_NEAR(((float *)f_frame)[0], 2.0f / 5120.0f, 0);
+    ink_block(3840.0f, 2160.0f, 1); // half SBS
+    map_block();
+    CHECK_NEAR(((float *)f_frame)[0], 2.0f / 3840.0f, 0);
+    ink_block(512.0f, 512.0f, 1); // a HUD slot's own small canvas
+    map_block();
+    CHECK_NEAR(((float *)f_frame)[0], 2.0f / 512.0f, 0);
+    float *b = ink_block(5120.0f, 1440.0f, 1);
+    b[1] = 0.1f; // not the flat canvas matrix (a world camera)
+    map_block();
+    CHECK_NEAR(b[0], 2.0f / 5120.0f, 0);
+    ink_block(5120.0f, 1440.0f, 1);
+    hook_cb_map(frame_buffer(), F_RDX, 0, 0x100, hud.mapReturn); // another size
+    hook_cb_map(frame_buffer(), F_RDX, 0x10, INK_CAMERA_BYTES, hud.mapReturn); // another place in the buffer
+    hook_cb_map(frame_buffer(), F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn + 1); // another caller: its own frame
+    hook_cb_map(frame_buffer(), hud.mapReturn, 0, INK_CAMERA_BYTES, 0); // the return address in rdx means nothing
+    hook_cb_map(NULL, F_RDX, 0, INK_CAMERA_BYTES, hud.mapReturn);
+    CHECK_NEAR(((float *)f_frame)[0], 2.0f / 5120.0f, 0);
     hud.oneEye = 0; // the HUD is laid out over the window
-    hook_cb_upload(5, INK_CAMERA_BYTES, b);
-    CHECK_NEAR(f_uploaded[0], 2.0f / 5120.0f, 0);
-    CHECK_EQ_INT(f_uploads, 6);
+    map_block();
+    CHECK_NEAR(((float *)f_frame)[0], 2.0f / 5120.0f, 0);
+    CHECK_EQ_INT(f_maps, 10);
+    CHECK(f_mapRdx == F_RDX);
     CHECK(strstr(ft_log, "canvas camera widened") == NULL);
+}
+
+// Calls the map thunk the way the builder calls the map: its return address is what the hook compares.
+void *ft_call_map(void *buffer, uintptr_t junk, uint32_t offset, uint32_t size);
+extern char ft_map_ret[];
+__asm__(".text\n.globl ft_call_map\nft_call_map:\nsub $0x28, %rsp\ncall bd3d_thunk_cb_map\n"
+        ".globl ft_map_ret\nft_map_ret:\nadd $0x28, %rsp\nret\n");
+
+TEST(the_map_thunk_passes_the_callers_return_address_and_its_rdx)
+{
+    hd_begin();
+    hud.oneEye = 1;
+    hud.mapReturn = (uintptr_t)ft_map_ret;
+    const float *b = ink_block(5120.0f, 1440.0f, 1);
+    CHECK_EQ_PTR(ft_call_map(frame_buffer(), 0x1111, 0, INK_CAMERA_BYTES), f_mapped);
+    CHECK(f_mapRdx == 0x1111); // the original gets the caller's rdx
+    CHECK_EQ_PTR(f_mapBuffer, frame_buffer());
+    CHECK(f_mapOffset == 0 && f_mapSize == INK_CAMERA_BYTES);
+    CHECK_NEAR(b[0] * 2560.0f + b[3], 1.0f, 1e-5); // widened: the hook saw the return address
+    // Called from elsewhere: not widened.
+    b = ink_block(5120.0f, 1440.0f, 1);
+    hud.mapReturn = (uintptr_t)ft_map_ret + 1;
+    ft_call_map(frame_buffer(), 0x1111, 0, INK_CAMERA_BYTES);
+    CHECK_NEAR(b[0], 2.0f / 5120.0f, 0);
+    // The thunk keeps the caller's registers, and the original gets its rdx.
+    f_maps = 0;
+    CHECK(check_thunk_keeps_registers((void *)bd3d_thunk_cb_map, 0x2222222222222222ull) == (uint64_t)(uintptr_t)f_mapped);
+    CHECK_EQ_INT(f_maps, 1);
+    CHECK(f_mapRdx == 0x2222222222222222ull);
 }
 
 TEST(hud_thunks_have_unwind_info)
@@ -3900,7 +3946,7 @@ TEST(hud_thunks_have_unwind_info)
     DWORD64 base = 0;
     CHECK(RtlLookupFunctionEntry((DWORD64)(uintptr_t)(void *)bd3d_thunk_layer_resize, &base, NULL) != NULL);
     CHECK(RtlLookupFunctionEntry((DWORD64)(uintptr_t)(void *)bd3d_thunk_layer_target, &base, NULL) != NULL);
-    CHECK(RtlLookupFunctionEntry((DWORD64)(uintptr_t)(void *)bd3d_thunk_cb_upload, &base, NULL) != NULL);
+    CHECK(RtlLookupFunctionEntry((DWORD64)(uintptr_t)(void *)bd3d_thunk_cb_map, &base, NULL) != NULL);
 }
 
 int main(int argc, char **argv) { return tt_main(argc, argv); }
