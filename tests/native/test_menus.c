@@ -27,6 +27,10 @@ int framegen_full_sbs(unsigned width, unsigned height)
 static int f_loading_flat;
 int framegen_loading_flat(void) { return f_loading_flat; }
 
+// And whether photo mode's layer is up.
+static int f_photo_mode;
+int framegen_photo_mode(void) { return f_photo_mode; }
+
 static LONG64 fake_device_calls(int slot) { return slot >= 0 ? 0 : -1; }
 
 // Puts the plugin's globals back to a freshly loaded auto mode, with the stand-in's counters "found".
@@ -43,6 +47,7 @@ static void mt_begin(void)
     g.stereo = STEREO_UNKNOWN;
     f_side_by_side = 1;
     f_loading_flat = 0;
+    f_photo_mode = 0;
     f_full_sbs_aspect = 0.0f;
 }
 
@@ -465,6 +470,44 @@ TEST(each_half_shows_the_flat_frame_squeezed_or_its_middle_16_9_block)
     CHECK(log_has("full side by side (3840x1200): each half shows the frame's middle 16:9 block at 90% of its size"));
     menus_half_map(3840, 1200, m); // logged once per size
     CHECK_EQ_INT(log_count("(3840x1200)"), 1);
+}
+
+TEST(photo_mode_in_full_sbs_shows_the_whole_frame_in_each_half)
+{
+    mt_begin();
+    log_to_file();
+    float m[4];
+    f_photo_mode = 1;
+    menus_half_map(3840, 2160, m); // half SBS: the whole frame squeezed, as for a menu
+    CHECK_NEAR(m[0], 2.0f, 1e-6f);
+    CHECK_NEAR(m[2], 1.0f, 1e-6f);
+    CHECK_NEAR(m[3], 0.0f, 1e-6f);
+    f_full_sbs_aspect = 2.0f;
+    unsigned sizes[][2] = { { 5120, 1440 }, { 3840, 1080 }, { 3840, 1200 } };
+    for (int i = 0; i < 3; i++) {
+        menus_half_map(sizes[i][0], sizes[i][1], m); // the whole frame fitted to the half's width, at half its height
+        CHECK_NEAR(m[0], 2.0f, 1e-6f);
+        CHECK_NEAR(m[1], 0.0f, 1e-6f);
+        CHECK_NEAR(m[2], 2.0f, 1e-6f);
+        CHECK_NEAR(m[3], -0.5f, 1e-6f);
+        // The half's top and bottom quarters are black (outside 0..1), its middle shows the frame top to bottom.
+        CHECK(0.2f * m[2] + m[3] < 0.0f);
+        CHECK(0.8f * m[2] + m[3] > 1.0f);
+        CHECK_NEAR(0.25f * m[2] + m[3], 0.0f, 1e-6f);
+        CHECK_NEAR(0.75f * m[2] + m[3], 1.0f, 1e-6f);
+    }
+    CHECK(log_has("full side by side (5120x1440), photo mode: each half shows the whole frame at half size"));
+    CHECK(log_has("full side by side (3840x1080), photo mode"));
+    CHECK(log_has("full side by side (3840x1200), photo mode"));
+    menus_half_map(3840, 1200, m); // logged when the size changes, not again for the same size
+    CHECK_EQ_INT(log_count("(3840x1200), photo mode"), 1);
+    CHECK_EQ_INT(log_count("(3840x1080), photo mode"), 1);
+    f_photo_mode = 0; // photo mode closed: menus are the middle block again
+    menus_half_map(5120, 1440, m);
+    CHECK_NEAR(m[0], 1.0f, 1e-6f);
+    CHECK_NEAR(m[1], 0.25f, 1e-6f);
+    CHECK_NEAR(m[2], 1.0f, 1e-6f);
+    CHECK(log_has("full side by side (5120x1440): each half shows the middle of the flat frame 1:1"));
 }
 
 static LONG64 m_eye, m_avail;

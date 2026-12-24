@@ -3204,6 +3204,9 @@ static const uint8_t *fake_native_odd(const void *o) { (void)o; return f_clsOdd;
 static void *f_vtLoading[4] = { (void *)fake_native_loading }, *f_vtHud[40] = { (void *)fake_native_hud },
             *f_vtOdd[4] = { (void *)fake_native_odd };
 static _Alignas(16) uint8_t f_layerLoading[0x200], f_layerHud[0x200], f_layerOdd[0x200];
+static _Alignas(16) uint8_t f_clsPhoto[0x40], f_layerPhoto[0x200];
+static const uint8_t *fake_native_photo(const void *o) { (void)o; return f_clsPhoto; }
+static void *f_vtPhoto[4] = { (void *)fake_native_photo };
 static int f_ticks;
 static int64_t fake_tick(uint8_t *layer, const LayerTick *tick, void *jobs) { (void)layer; (void)tick; (void)jobs; f_ticks++; return 7; }
 
@@ -3231,6 +3234,8 @@ static void ld_begin(void)
     set_class(f_clsHud, "inkHUDLayer", f_clsLayer);
     set_class(f_clsOdd, "somethingElse", NULL);
     set_class(f_clsMenu, "inkMenuLayer", f_clsLayer);
+    set_class(f_clsPhoto, "inkPhotoModeLayer", f_clsLayer);
+    *(void ***)f_layerPhoto = f_vtPhoto;
     *(void ***)f_layerMenu = f_vtMenu;
     *(void ***)f_layerLoading = f_vtLoading;
     *(void ***)f_layerHud = f_vtHud;
@@ -3350,6 +3355,44 @@ TEST(other_layers_and_other_windows_keep_the_games_3d)
     set_sbs_debug(1);
     loading.tickOrig = NULL; // not hooked
     CHECK_EQ_INT(framegen_loading_flat(), 0);
+}
+
+TEST(the_layer_tick_notes_whether_photo_modes_layer_is_up)
+{
+    ld_begin();
+    CHECK_EQ_INT(layer_kind(f_layerPhoto), LAYER_PHOTO);
+    CHECK(strstr(ft_log, "photo mode: found photo mode's layer") != NULL);
+    CHECK_EQ_INT(framegen_photo_mode(), 0); // not ticked yet
+    tick_layer(f_layerPhoto, 0); // there, not active: photo mode closed
+    CHECK_EQ_INT(framegen_photo_mode(), 0);
+    tick_layer(f_layerPhoto, 1);
+    CHECK_EQ_INT(f_ticks, 2); // the game's tick runs either way
+    CHECK_EQ_INT(framegen_photo_mode(), 1);
+    CHECK(strstr(ft_log, "photo mode: its layer is up (game frame 100)") != NULL);
+    CHECK_EQ_INT(framegen_loading_flat(), 0); // not a loading screen: the frame's stereo is left alone
+    f_gameFrame += LOADING_TICK_FRAMES - 1;
+    CHECK_EQ_INT(framegen_photo_mode(), 1); // a frame or two without a tick
+    tick_layer(f_layerMenu, 1); // still up: nothing logged
+    CHECK(strstr(ft_log, "photo mode: its layer is gone") == NULL);
+    f_gameFrame += 2;
+    CHECK_EQ_INT(framegen_photo_mode(), 0); // not ticked any more (ink stops ticking it when photo mode closes): gone
+    tick_layer(f_layerMenu, 1); // logged from another layer's tick
+    CHECK(strstr(ft_log, "photo mode: its layer is gone (not ticked for 30 game frames") != NULL);
+    CHECK_EQ_INT(loading.photoUp, 0);
+    const char *first = strstr(ft_log, "photo mode: its layer is up");
+    tick_layer(f_layerPhoto, 1); // opened again: logged again
+    CHECK(first && strstr(first + 1, "photo mode: its layer is up") != NULL);
+    CHECK_EQ_INT(framegen_photo_mode(), 1);
+    tick_layer(f_layerPhoto, 0); // closed: gone at once
+    CHECK_EQ_INT(framegen_photo_mode(), 0);
+    CHECK(strstr(ft_log, "photo mode: its layer is gone") != NULL);
+    tick_layer(f_layerLoading, 1); // other layers don't count
+    tick_layer(f_layerMenu, 1);
+    tick_layer(f_layerHud, 1);
+    CHECK_EQ_INT(framegen_photo_mode(), 0);
+    tick_layer(f_layerPhoto, 1);
+    loading.tickOrig = NULL; // not hooked
+    CHECK_EQ_INT(framegen_photo_mode(), 0);
 }
 
 TEST(loading_thunk_has_unwind_info)
