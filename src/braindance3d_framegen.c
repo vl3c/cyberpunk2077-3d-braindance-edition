@@ -78,9 +78,13 @@
 // Fixed 3D, the IPD and the screen size are on Mod Settings' page (r6\scripts\Braindance3D\FixedStereo.reds), which saves
 // them to its own file on Apply. That file is read again whenever it changes, so a change applies with the game
 // running. Without Mod Settings, Fixed 3D starts off with the defaults here. The screen is
-// a size, not a distance, because that's what a player sees: stereo_distance turns it into metres. Close distances
-// aren't offered: with a convergence of about 1 m, reflections in water stopped lining up with what they reflect in one
-// eye (raster, tested in game), and the error grew with the shift between the eyes. At 7.5 m and over they line up.
+// a size, not a distance, because that's what a player sees: stereo_distance turns it into metres, 30 m at 0% to 5 m at
+// 100% for a virtual screen, and on to 0.83 m at 200% for a physical one. With a convergence of about 1 m and the full
+// IPD, reflections in water stopped lining up with what they reflect in one eye (raster, tested in game), and the error
+// grew with the shift between the eyes; at 7.5 m and over they lined up. The shift is sep / conv (the slide of
+// infinity, see stereo_parallax), so a close screen shifts no more than the checked 65 mm at 7.5 m only with a very low
+// Depth: at most about 0.27x at 2 m, 0.11x at 0.83 m (assumed, not tested; the README warns about it). A Nexus user
+// reported RT Reflections lining up at 2 m.
 // For true scale the image should fill the same width on the screen as the view is wide at that distance, so infinity
 // has a parallax of exactly the eye gap. With a wider screen infinity needs the eyes to diverge.
 // Ctrl+F8 turns Fixed 3D on and off for a direct comparison, until Mod Settings' file next changes, and the picture says which
@@ -404,10 +408,13 @@ static const char AOB_CANVAS_COPY[] = "48 85 C0 0F 84 ?? ?? ?? ?? 48 8D 4C 24 20
 #define FADE_RAMP_MS 300               //   then ramps on to 1 over this long
 #define FIXED_SEP_DEFAULT 0.065f       // The eye gap, metres
 #define FIXED_SIZE_DEFAULT 50.0f       // The display size, percent. The page's defaults are the same.
-// How far away Virtual Desktop's cinema screen feels, by V in the headset on 2026-11-02, smallest and largest size
-// (V first said 5 or 10 m, then chose 5).
-#define SCREEN_SMALLEST 30.0f
-#define SCREEN_LARGEST 5.0f
+// How far away Virtual Desktop's cinema screen feels, by V in the headset on 2026-11-02, at its smallest and largest
+// size (V first said 5 or 10 m, then chose 5): Screen size 0% and 100%. The page goes on to DISPLAY_SIZE_MAX on the same
+// curve, closer than a virtual cinema's front row, for physical screens: a 3D projector or TV a few metres away (150% is
+// 2.04 m), a 3D monitor on a desk (200% is 0.83 m). A Nexus user with a 135" projector played at 2 m (2026-12-01).
+#define SCREEN_BACK_ROW 30.0f
+#define SCREEN_FRONT_ROW 5.0f
+#define DISPLAY_SIZE_MAX 200.0f
 // The getters: mov rax,[renderer global]; rdi = rax->odyssey; lock; return the float at +0x570 or +0x56C.
 static const char AOB_CAMERA_SEP[] =
     "48 89 5C 24 08 57 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B B8 80 46 00 00 48 8D 4F 38 E8 ?? ?? ?? ?? "
@@ -1717,11 +1724,12 @@ static float stereo_float(const wchar_t *file, const wchar_t *section, const wch
     return (float)d;
 }
 
-// The distance from the screen, metres: from the smallest to the largest display size (size 0 to 100), in equal ratios,
-// as sliders for size feel even.
+// The distance from the screen, metres: from the back row (size 0) to the front row (size 100) in equal ratios, as
+// sliders for size feel even, and on at the same rate past 100 (up to DISPLAY_SIZE_MAX), so a saved size keeps its
+// distance.
 static float stereo_distance(float size)
 {
-    return SCREEN_SMALLEST * (float)pow(SCREEN_LARGEST / SCREEN_SMALLEST, size / 100.0f);
+    return SCREEN_BACK_ROW * (float)pow(SCREEN_FRONT_ROW / SCREEN_BACK_ROW, size / 100.0f);
 }
 
 static void stereo_read_settings(void)
@@ -1734,7 +1742,7 @@ static void stereo_read_settings(void)
     if (applied) {
         fixed = _wcsicmp(v, L"true") == 0;
         sep = 0.001f * stereo_float(stereo.modIni, MOD_SETTINGS_SECTION, L"EyeGapMm", 1000.0f * sep, 0.0f, 300.0f);
-        size = stereo_float(stereo.modIni, MOD_SETTINGS_SECTION, L"DisplaySize", size, 0.0f, 100.0f);
+        size = stereo_float(stereo.modIni, MOD_SETTINGS_SECTION, L"DisplaySize", size, 0.0f, DISPLAY_SIZE_MAX);
     }
     float conv = stereo_distance(size);
     stereo.sep = sep;
