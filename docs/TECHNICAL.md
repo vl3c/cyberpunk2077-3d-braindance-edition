@@ -416,7 +416,7 @@ it. They are attached unless the output is a 3D monitor's own. The cameras, menu
   than an eye, so it's shown smaller, whole, with black bars above and below (`menus_half_map`).
 - **Photo mode:** drawn flat like a menu, but not kept in the middle 16:9 block: its picture and its layer
   (`inkPhotoModeLayer`, key hints at the window's sides) fill the whole window. While that layer is active (found by
-  class in ink's shared layer tick, like the loading layer: `framegen_photo_mode`) each half shows the whole frame fitted
+  class in ink's shared layer tick, like the loading layer: `framegen_photo_mode`; off when that hook is) each half shows the whole frame fitted
   to its width, at half its height with black bars above and below.
 - **Loading screens:** in a window wider than 16:9 the game's own 3D draws them in stereo with its black bars across the
   whole window, which hides the outer half of each eye's screen and shows the world between (white at start). It happens

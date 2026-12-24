@@ -509,7 +509,7 @@ static struct {
     volatile DWORD centreTick;
 } full;
 
-// Loading screens drawn flat in a wide window (check_loading).
+// Loading screens drawn flat in a wide window (check_loading), and photo mode's layer (framegen_photo_mode).
 static struct {
     LayerTickFn tickOrig;
     SRWLOCK lock;                              // guards the class table

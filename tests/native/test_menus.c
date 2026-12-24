@@ -480,6 +480,7 @@ TEST(photo_mode_in_full_sbs_shows_the_whole_frame_in_each_half)
     }
     CHECK(log_has("full side by side (5120x1440), photo mode: each half shows the whole frame at half size"));
     CHECK(log_has("full side by side (3840x1080), photo mode"));
+    CHECK(log_has("full side by side (3840x1200), photo mode"));
     menus_half_map(3840, 1080, m); // logged once per size
     CHECK_EQ_INT(log_count("(3840x1080), photo mode"), 1);
     f_photo_mode = 0; // photo mode closed: menus are the middle block again

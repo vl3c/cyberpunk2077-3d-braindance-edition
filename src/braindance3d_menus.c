@@ -125,7 +125,7 @@ static struct {
     ID3D12CommandQueue *queue;
     ID3D12RootSignature *rootSig;
     int fullLogged;                // the half map last logged: 1 half SBS, 2 + 1000 x the block's share in full SBS,
-                                   // -1 - the width for photo mode in full SBS
+                                   // -1 - (width + 65536 x height) for photo mode in full SBS
     ID3D12PipelineState *pso;
     DXGI_FORMAT psoFormat;
     ID3D12DescriptorHeap *rtvHeap, *srvHeap;
@@ -643,7 +643,7 @@ void menus_half_map(unsigned width, unsigned height, float map[4])
     } else {
         map[0] = 2.0f * block, map[1] = 0.5f - 0.5f * block, map[2] = 2.0f * block, map[3] = 0.5f - block;
     }
-    int key = photo ? -1 - (int)width : full ? 2 + (int)(block * 1000.0f + 0.5f) : 1;
+    int key = photo ? -1 - (int)(width + 65536u * height) : full ? 2 + (int)(block * 1000.0f + 0.5f) : 1;
     if (key != g.fullLogged) {
         g.fullLogged = key;
         if (!full) mlog("half side by side: each half shows the whole flat frame squeezed");

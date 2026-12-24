@@ -115,6 +115,8 @@ is a normal 16:9 picture, so nothing is stretched.
   the window in each eye, 1:1 (a little smaller, with bars above and below, in a window narrower than two 16:9 eyes,
   like 3840x1200). The game's own ultrawide view is narrowed to one eye's, so the vertical field of view
   stays the game's.
+- **Photo mode** shows the whole window in each eye, at half size with bars above and below, so its key hints at the
+  sides stay in view (photo mode is 2D in 3D Mode).
 - **Loading screens and the intro** are drawn flat in a window wider than 16:9, so each eye shows them whole (with the
   menu squeeze on, the default). The game's own 3D swaps their halves there, with or without this mod.
 - **Virtual Desktop** can't show full SBS: it treats the wide picture as one screen. Keep half SBS there.
