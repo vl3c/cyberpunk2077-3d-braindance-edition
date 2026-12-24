@@ -33,8 +33,10 @@ int menus_window_size(unsigned *width, unsigned *height)
     return f_winW && f_winH;
 }
 
+static int ft_relayoutLevel; // the level of the last "laying it out again" line
 void plugin_log(int level, const char *fmt, ...)
 {
+    if (strstr(fmt, "laying it out again")) ft_relayoutLevel = level;
     size_t n = strlen(ft_log);
     if (n + 2 >= sizeof(ft_log)) return;
     va_list ap;
@@ -3639,6 +3641,38 @@ TEST(a_hud_tick_lays_the_layer_out_for_the_window_while_a_menu_is_open_and_one_e
     CHECK(f_lastTick != &t);               // its own size again
 }
 
+TEST(a_relayout_is_logged_at_level_2_only_for_a_menu_opening_or_closing)
+{
+    hd_begin();
+    LayerTick t = tick_of(5120.0f, 1440.0f);
+    ft_relayoutLevel = 0;
+    hook_layer_tick(f_layerHud, &t, NULL); // first seen in full SBS with 3D Mode on: one eye wide
+    CHECK_EQ_INT(f_resizes, 1);
+    CHECK_EQ_INT(ft_relayoutLevel, 1);
+    f_flatFrame = 1;                       // a menu opens
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 2);
+    CHECK_EQ_INT(ft_relayoutLevel, 2);
+    f_flatFrame = 0;                       // closed
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 3);
+    CHECK_EQ_INT(ft_relayoutLevel, 2);
+    f_stereoSetting[BOOL_SETTING_VALUE] = 0; // 3D Mode off
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 4);
+    CHECK_EQ_INT(ft_relayoutLevel, 1);
+    f_stereoSetting[BOOL_SETTING_VALUE] = 1; // and on again: not a menu
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(f_resizes, 5);
+    CHECK_EQ_INT(ft_relayoutLevel, 1);
+    // Laid out by the game itself in between (here: for half SBS, then full SBS again): as the game had it.
+    framegen_set_output(OUTPUT_HALF_SBS);
+    hook_layer_resize(f_layerHud, 5120, 1440);
+    framegen_set_output(OUTPUT_SBS);
+    hook_layer_tick(f_layerHud, &t, NULL);
+    CHECK_EQ_INT(ft_relayoutLevel, 1);
+}
+
 // A resize that sees a menu open while it runs (the flat frame is noted on the render thread meanwhile).
 static int64_t resize_as_a_menu_opens(uint8_t *layer, int32_t w, int32_t h)
 {
@@ -3958,6 +3992,16 @@ TEST(an_eye_canvas_camera_follows_the_layout_not_the_last_frame)
     hud.oneEye = 0;                         // laid out over the window: as it is
     b = ink_block(5120.0f, 1440.0f, 1);
     map_block();
+    CHECK_NEAR(b[0], 2.0f / 5120.0f, 1e-9);
+    // The same through the canvas constants builder (2.51's UI passes).
+    hud.oneEye = 1;
+    b = ink_block(5120.0f, 1440.0f, 2);
+    canvas_map();
+    CHECK_EQ_INT(f_maps, 3);
+    CHECK_NEAR(b[0], 4.0f / 5120.0f, 1e-9);
+    hud.oneEye = 0;
+    b = ink_block(5120.0f, 1440.0f, 2);
+    canvas_map();
     CHECK_NEAR(b[0], 2.0f / 5120.0f, 1e-9);
 }
 

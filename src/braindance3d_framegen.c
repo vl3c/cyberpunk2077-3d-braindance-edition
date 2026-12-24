@@ -561,6 +561,8 @@ static struct {
     const void *resizeFn, *targetFn;             // the game's layer resize and target (what a layer's slots hold)
     volatile LONG on;                            // all three hooks are attached
     struct { const uint8_t *layer; DWORD tick; } stuck[4]; // per-eye layers whose layout didn't take, and when
+    struct { const uint8_t *volatile layer; volatile LONG eyes; } laid[4]; // per-eye layers and hud_eyes at their last
+                                                                            // layout (eyes_were; for the log)
     volatile LONG slotsLogged;
     uint8_t *volatile stereoVar;                 // the 3D Mode setting, NULL until found
     volatile LONG stereoSearched;
@@ -1457,6 +1459,22 @@ static int hud_eyes(float width, float height) { return full_sbs_window(width, h
 // [Menus] Squeeze not auto nothing tells them apart, and the layers stay one eye wide as before.
 static int hud_one_eye(float width, float height) { return hud_eyes(width, height) && !menus_flat_frame(); }
 
+// Whether full SBS with 3D Mode on (hud_eyes) held when this per-eye layer was last laid out: 1 or 0, -1 if it wasn't
+// seen yet (or there's no room to keep it). Keeps eyes for the next time. For the log only.
+static int eyes_were(const uint8_t *layer, int eyes)
+{
+    int at = -1;
+    for (int i = 0; i < 4 && at < 0; i++)
+        if (hud.laid[i].layer == layer) at = i;
+    int was = at >= 0 ? (int)hud.laid[at].eyes : -1;
+    for (int i = 0; i < 4 && at < 0; i++)
+        if (!hud.laid[i].layer && !InterlockedCompareExchangePointer((void *volatile *)&hud.laid[i].layer,
+                                                                      (void *)layer, NULL))
+            at = i;
+    if (at >= 0) InterlockedExchange(&hud.laid[at].eyes, eyes);
+    return was;
+}
+
 // The width a layer is laid out at: one eye's for a per-eye layer when hud_one_eye says so, else the window's. Logged
 // each time a per-eye layer is sized (when the window, its target, the output or 3D Mode changes, or a menu opens or
 // closes, not every frame), but not for a layer whose layout didn't take, which relayout retries once a second.
@@ -1466,6 +1484,7 @@ static int32_t layer_width(uint8_t *layer, int32_t width, int32_t height, const 
     int wide = full_sbs_window((float)width, (float)height), eyes = wide && three_d_mode_on();
     int on = eyes && !menus_flat_frame();
     InterlockedExchange(&hud.oneEye, on);
+    eyes_were(layer, eyes);
     for (int i = 0; i < 4; i++)
         if (hud.stuck[i].layer == layer) return on ? width / 2 : width; // retried quietly (relayout)
     if (!on) {
@@ -1491,8 +1510,9 @@ HOOK int64_t hook_layer_target(uint8_t *layer, int32_t width, int32_t height, vo
 // Lays a per-eye layer out again for this window, when its width is the other of the window's and one eye's: through
 // the originals of its own resize and target (only while its slots hold the hooked functions), with the width decided
 // here once, so a menu opening or closing between the two calls can't leave them at different widths. A layout that
-// doesn't take isn't tried again for a while. Logged at level 1, or 2 when it's only a menu opening or closing (twice
-// per menu otherwise).
+// doesn't take isn't tried again for a while. Logged at level 1, or 2 when only the flat or 3D frame changed (a menu
+// opening or closing: full SBS with 3D Mode on held at the layer's last layout too), which is twice per menu; an
+// Output switch into full SBS or 3D Mode turned on is level 1.
 static void relayout(uint8_t *layer, float width, float height)
 {
     const volatile float *own = (const volatile float *)(layer + LAYER_SIZE);
@@ -1518,8 +1538,9 @@ static void relayout(uint8_t *layer, float width, float height)
         return;
     }
     void *target = slots[LAYER_SLOT_TARGET] == hud.targetFn ? *(void *const *)(layer + LAYER_TARGET) : NULL;
+    int was = eyes_were(layer, eyes);
     if (slot < 0)
-        plugin_log(eyes ? 2 : 1, "hud: per-eye layer %p is %d wide, should be %d (%s): laying it out again%s",
+        plugin_log(eyes && was == 1 ? 2 : 1, "hud: per-eye layer %p is %d wide, should be %d (%s): laying it out again%s",
                    (void *)layer, have, wanted,
                    one ? "one eye" : eyes ? "the window's: a flat frame, such as a menu" : "the window's",
                    target ? " (and its target)" : "");
