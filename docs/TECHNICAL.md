@@ -2,7 +2,7 @@
 
 ## The game side
 
-Cyberpunk 2077 2.5 (`Cyberpunk2077.exe` 3.0.88.46235, product version 2.5) has a full stereo renderer for
+Cyberpunk 2077 2.51 (`Cyberpunk2077.exe` 3.0.88.65183; 3D Mode came with 2.5) has a full stereo renderer for
 Samsung's Odyssey 3D monitor: right-eye render targets, stereo ray tracing and stereo UI depth. At startup it:
 
 1. Reads `HKCU\SOFTWARE\Samsung\Odyssey3DHub`, value `InstallPath` (fallback `C:\Program Files\Odyssey 3D Hub`).
@@ -16,9 +16,9 @@ is the 3D monitor (`IsAvailable`, then `GetMonitorRect` must equal that output's
 requires `Monitor - 1 == 0`. Monitor 1 is the Windows main display (DXGI lists it first on the GPU that drives
 it), so with this stand-in 3D Mode needs the
 headset's or glasses' display to be the main display. The stand-in can't change this rule; only a patch to the
-game's code could. Seen in 2.5 (3.0.88.46235): the renderer's monitor check at RVA `0x226F850` (renderer vtable
-offset `+0x468`) and the 3D options update at `0x2073C00`, whose `test ebx, ebx` at `0x2073D68` (and `jne` after it)
-is the Monitor 1 check. When the check fails, the update greys 3D Mode out and turns stereo off.
+game's code could. Seen in 2.51 (3.0.88.65183): the renderer's monitor check at renderer vtable offset `+0x470`
+(`+0x468` in 2.5) and the 3D options update at RVA `0x5EFC80`, whose `test ebx, ebx` at `0x5EFE53` (and `jne` after
+it) is the Monitor 1 check. When the check fails, the update greys 3D Mode out and turns stereo off.
 
 The hidden engine config group `Odyssey3D` (set in `engine\config\platform\pc\braindance3d.ini`) controls the output:
 
@@ -32,7 +32,7 @@ With `OverrideEnabled` off, the 3D Mode toggle in the game's settings decides wh
 off gives the normal 2D picture, live, and `SBSDebug` still applies when it is on. With the override on (0.1.0),
 stereo stayed on whatever the toggle said.
 
-Other options in the group (not changed): `WeaponConvergenceDistance` (0.5), `AO/StereoMod` (true),
+Other options in the group (not changed): `WeaponConvergenceDistance` (0.5, no longer read by 2.51's code), `AO/StereoMod` (true),
 `AO/NoDownsampleThreshold` (1440), `Dynamic3DSettings/EnableWidgetDepth` (true), `WidgetDepthValue` (0.008),
 `AimIpdCooldownMS` (150, the fade time of both eye separations). The user settings live in `/video/display`:
 `Odyssey3D_StereoEnabled`, `Odyssey3D_Preset`, `Odyssey3D_Strength` (Depth), `Odyssey3D_WeaponStrength`,
@@ -81,7 +81,7 @@ test sessions the game called only the slots above, about 110 times a second for
 | --- | --- |
 | `engine\config\platform\pc\braindance3d.ini` | The engine options above |
 | `bin\x64\Braindance3D\GameLauncherData\core\Odyssey3DSDK.dll` | The SDK stand-in |
-| `bin\x64\Braindance3D\Braindance3D-Settings.ini` | Log level, monitor choice, the output (side by side or a 3D monitor's own), the menu squeeze and Fixed 3D's flat weapon |
+| `bin\x64\Braindance3D\Braindance3D-Settings.ini` | Log level, monitor choice, the output (side by side or a 3D monitor's own), the menu squeeze |
 | `bin\x64\Braindance3D\Braindance3D-Setup.ps1` | Install, uninstall and status (registry only) |
 | `bin\x64\Braindance3D\Install-Braindance3D.bat`, `Uninstall-Braindance3D.bat` | Double-click wrappers |
 | `bin\x64\Braindance3D\README.md`, `LICENSE`, `CHANGELOG.md` | Docs |
@@ -192,29 +192,30 @@ different half, so the RED4ext plugin (`src/braindance3d_menus.c`) squeezes thos
 The game keeps its own frame generation off in 3D Mode in two places, both needed for Samsung's weaver (a
 generated frame would blend two interlaced pictures) but not for side by side:
 
-- **Settings:** the 3D Mode handler (`RVA 0x2073C00`) calls `SetFrameGeneration(0, 1)` (Off) and sets the greyed
+- **Settings:** the 3D Mode handler (`RVA 0x5EFC80`) calls `SetFrameGeneration(0, 1)` (Off) and sets the greyed
   flag (`0x800` at `+0x44`) on Frame Generation whenever 3D Mode is on and available. It runs at start-up, on
   display changes and when 3D Mode is switched, so a saved "on" never survives.
-- **Render:** `FlagCompute` (`RVA 0x227E5D0`) builds each view's render-feature bits every frame. It sets feature
-  88 (DLSS-G) from the game's DLSS-G checks, then clears it while stereo is on (likewise 89, FSR FG, and 75, XeSS
-  FG). The frame graph and the Streamline resource tagging read feature 88, so without it DLSS-G gets no input.
-  FSR FG sits behind the same view checks, right after the DLSS-G check: `IsFsrFgEnabled` (`RVA 0x2288250`, a read
-  of two flags on the renderer's FSR object at `+0x4668`) decides feature 89. XeSS FG too: a read of `+0xDD` on the
-  renderer's XeSS object at `+0x4678` decides feature 75.
+- **Render:** `FlagCompute` (`RVA 0x342A4B0`) builds each view's render-feature bits every frame. It sets feature
+  88 (DLSS-G) from the game's DLSS-G checks, except while stereo is on (likewise 89, FSR FG, and 75, XeSS FG). The
+  frame graph and the Streamline resource tagging read feature 88, so without it DLSS-G gets no input. FSR FG sits
+  behind the same view checks, right after the DLSS-G check: a read of two flags on the renderer's FSR object at
+  `+0x4668` (2.5's `IsFsrFgEnabled`, inline in 2.51) decides feature 89. XeSS FG too: a read of `+0xDD` on the
+  renderer's XeSS object at `+0x4678` decides feature 75. In 2.51 the DLSS-G check (2.5's `IsDlssgEnabled`) is inline
+  too.
 
-The RED4ext plugin (`src/braindance3d_framegen.c`) attaches four detours, resolved by hash from CDPR's address
+The RED4ext plugin (`src/braindance3d_framegen.c`) attaches three detours, resolved by hash from CDPR's address
 library like `GpuApi::Present`:
 
 | Detour | What it changes |
 | --- | --- |
 | 3D Mode handler | Marks that it's running; afterwards clears Frame Generation's greyed flag when it was kept, and tells the menu squeeze which way 3D Mode was set |
 | `SetFrameGeneration` | Skips the handler's Off when Frame Generation is DLSS (and the setting's list offers it: an RTX 40 or 50), FSR3 (FSR 3.1, every GPU), FSR4 (AMD's AI frame generation on RX 9000, untested), XESS (Intel Arc, untested), or Off while one of those can be picked. Before the list is built, the saved value decides alone. Values it doesn't know keep the game's rule (Off, greyed out), as do FSR3 and FSR4 if the FSR checks at start-up failed, XESS if the XeSS checks failed, and Off when nothing in the list runs in 3D (for example no DLSS, because OptiScaler holds DLSS-G, and the FSR checks failed) |
-| `FlagCompute`, `IsDlssgEnabled` | FlagCompute asks `IsDlssgEnabled` only for a view that passed its frame generation checks, so that answer is the game's own decision for the view. It's noted per thread (FlagCompute runs for several views at once on worker threads), and on stereo frames feature 88 is set again from it. For a view that was asked, feature 89 is set again when the game's `IsFsrFgEnabled` says yes (called by the plugin, not hooked). It covers FSR3 and FSR4 alike: both run through the same FidelityFX frame generation DLL. Likewise feature 75 is set again when the renderer's XeSS object (`+0x4678`) has its frame generation flag (`+0xDD`) set, the field FlagCompute itself reads there |
+| `FlagCompute` | FlagCompute sets each of the three features as "decision && !stereo": test the decision (the game's own for the view, from its inline checks), `jz` clear, test stereo, `jnz` clear, set. While SBSDebug is on the plugin opens the three `jnz` clear (their rel8 `07` becomes `00`, so they fall through to the set: the game's decision without the stereo rule) and puts them back while it's off. The bytes change only when SBSDebug does (once, at start), before the original runs. FlagCompute runs for several views at once on worker threads: each byte is one write, the displacement inside a single `jnz`, so another core runs either the old or the new jump, never a mix, and either is a whole jump to a place the game's own code jumps to. A byte that doesn't hold the value it should before a change (another mod's patch, say) is left as it is and logged once. FSR covers FSR3 and FSR4 alike: both run through the same FidelityFX frame generation DLL |
 
 They change nothing unless `[Odyssey3D] SBSDebug` is on (read on every call), so a real 3D monitor (see above) keeps the
 game's rule. Each is entered through a small assembly thunk that keeps `rcx`, `rdx`, `r8`-`r11` and `xmm0`-`xmm5`:
-the game is built with whole-program optimisation, and FlagCompute keeps using `rcx` after calling
-`IsDlssgEnabled`. The selected Frame Generation value is read from the setting itself (`+0x84` indexes the list of
+the game is built with whole-program optimisation, so a caller may keep using registers the calling convention lets
+a callee change. The selected Frame Generation value is read from the setting itself (`+0x84` indexes the list of
 values at `+0x90`; before the list is built, the value from the file is at `+0x58`), because the game's
 `GetFrameGenerationMode` reads only the file value, which is emptied once the list is built.
 
@@ -225,11 +226,10 @@ bytes with a jump, and the second group reads `SetFrameGeneration`'s). Each grou
   handler has no exit other than its 3D-on branch (which starts with that call) and its 3D-off branch, so the call
   tells the menu squeeze which way 3D Mode was set.
 - **Frame generation:** the grey, `SetFrameGeneration`'s start and settings lookup, FlagCompute's start, its DLSS-G
-  check calling `IsDlssgEnabled` (its only call there) and the stereo clear, and the SBSDebug var's name. Then the
-  FSR part, which only decides FSR3 and FSR4: the `IsFsrFgEnabled` call between the DLSS-G check and the clear (its
-  only call there, and its target's bytes), and the clear of 89 after the one of 88. Then the XeSS part: the read of
-  the XeSS flag between the DLSS-G check and the clear, and the clear of 75 after the one of 88. If one of those two
-  parts fails, the others still work.
+  check and the stereo clear after it, and the SBSDebug var's name. Then the FSR part, which only decides FSR3 and
+  FSR4: the FSR check between the DLSS-G check and the clear, and the clear of 89 right after the one of 88. Then the
+  XeSS part: the read of the XeSS flag between the DLSS-G check and the clear, and the clear of 75 after the one of 88.
+  If one of those two parts fails, the others still work.
 
 If the second group fails, the game keeps its frame generation rule but the squeeze still follows 3D Mode; if the first
 fails, nothing is attached. The hooks log says which check failed. DLSS-G loads only when Frame Generation is DLSS at
@@ -243,73 +243,56 @@ XESS only when `xefgSwapChainD3D12CreateContext` succeeded at start (in practice
 ## Weapon depth in 3D
 
 The arms and the gun are drawn from a camera of their own: the first-person plane (plane 2), with its own field of
-view and near/far, and the separation from **Weapon Depth** (`Odyssey3D_WeaponStrength`) converging at
-`WeaponConvergenceDistance` (0.5 m). In 3D the centre camera descriptor gets two eye clones (flag bit 0 at `+0x399`,
-the left eye's descriptor at `+0x3D0`, the right one's at `+0x3D8`), placed left and right of the centre. Then the
-view producer hands each plane with an override to the plane override (`RVA 0x422D2C`), which rebuilds the
-descriptor from it through the plane rebuild (`RVA 0x422AA4`). The rebuild copies the plane's settings into the
-centre and then into both eye clones, the centre's position among them (int x, y, z in 1/131072 m at `+0x0`, float
-at `+0x280`), and builds each with the camera build (`RVA 0x296EA0`). So both eyes saw the weapon from one point,
-with only the eyes' off-axis shift between them: a flat picture at the convergence distance. Found by the Cyberpunk
-VR port (dariulone/cyberpunk-vr-port, `src/Stereo/EngineStereo.cpp`).
-
-The plugin's detour on the plane override (`src/braindance3d_framegen.c`) notes the eye clones' positions, runs the
-game's override, then puts back each eye the rebuild moved and builds it again with the camera build. The rest of what
-the rebuild set (field of view, near/far, the shift) stays. An eye that didn't move (the plane already matched its
-override, or the eyes sit at the centre, as while aiming, when the game fades the separation out) is left alone. It
-changes nothing unless SBSDebug is on. The kept positions are this frame's: the view producer (`RVA 0x4240DC`) runs
-one pass per plane (four), and each pass assigns the plane's descriptor, its eyes placed, right before handing it to
-the plane override.
-
-Before attaching, the plugin checks the override's start and its one call to the rebuild, and in the rebuild: the left
-eye rebuilt by a call to itself, the right eye given the position at `+0x0`, the position in metres at `+0x280`
-followed by the camera build (whose address the detour calls), and the loop to the eyes on bit 0 of `+0x399`. If
-any of that doesn't match, only the weapon stays flat.
+view and near/far, and the separation from **Weapon Depth** (`Odyssey3D_WeaponStrength`). Up to 2.5 the plane rebuild
+copied the centre camera's position into both eye cameras, so both eyes saw the weapon from one point, with only the
+eyes' off-axis shift between them: a flat picture at the convergence distance (found by the Cyberpunk VR port,
+dariulone/cyberpunk-vr-port, `src/Stereo/EngineStereo.cpp`). The plugin hooked the plane override then and put each
+eye back. In 2.51 the plane rebuild (`RVA 0x5E4960`) places each eye camera itself, half the plane's separation
+(`+0x3C0` in the camera descriptor) left and right of the centre, so the weapon has its depth without a hook, and the
+plugin no longer has one there.
 
 ### Ray tracing
 
-With ray tracing on, the weapon's light and shadows differed between the eyes (RT Lighting darkened it in one eye,
-RT Sun Shadows put its shadows at different angles), while with ray tracing off both eyes matched. The game's code
-hands the ray-traced passes each eye's own weapon camera: the view constants builder (`RVA 0x22A7690`, called by
-every ray-traced pass with an eye argument) reads plane 2's descriptor at view `+0x8A0` and takes the eye clone
-through `RVA 0x206EE80` (eye 1 `+0x3D0`, eye 2 `+0x3D8`), and the previous-frame view blocks per eye and plane
-(view `+0x1060` / `+0x16A0` / `+0x1CE0` plus plane × `0x190`) are filled from the eye clones at the start of the
-view producer. The sun shadow pass runs once per eye. So the mismatch is in the shaders, which in the game only ever
-see one weapon camera for both eyes (the Cyberpunk VR port patches shadow shaders for the first-person rows of the
-other eye). Shaders are out of scope for this mod, so the detour steps aside while ray tracing is on, read on every
-call from `/graphics/raytracing`: `RayTracedPathTracing` (a switch of its own, on even with the master off), or,
-with the master switch `RayTracing` on, `RayTracedSunShadows` or `RayTracedLocalShadows` (bools: value at `+0x58`,
-what the game's getters read) or `RayTracedLighting` (a list: Off, Medium, Ultra, Psycho; applied index at `+0x78`,
-compared with Off's index, found by name). These three and path tracing are the ones seen to break the weapon in
-game. `RayTracedReflections` isn't checked, so the weapon keeps its depth with it (tested in game: both eyes look
-right).
-With the master off, the game greys those out but keeps their values, so they don't count then. The vars
-are found once, by the 3D Mode handler hook on the handler's thread right after it turned 3D Mode on (before any eye
-camera exists), with the game's bool lookup (the one the handler uses, found by the screen effects checks) and its
-list lookup (found by the frame generation checks); the detour on the render threads only reads them. The lookups
-stop the game on a name they don't know, so only names the 2.5 game has are asked for. Until they're found, or if
-those checks failed at load, the weapon stays flat (logged at load). Each change is logged (`gun: ray tracing is on
-(...)` / `gun: no path tracing, RT Lighting or RT shadows`).
+In 2.5, with ray tracing on, the weapon's light and shadows differed between the eyes (RT Lighting darkened it in one
+eye, RT Sun Shadows put its shadows at different angles), while with ray tracing off both eyes matched. The game's
+code hands the ray-traced passes each eye's own weapon camera, so the mismatch is in the shaders, which only ever saw
+one weapon camera for both eyes (the Cyberpunk VR port patches shadow shaders for the first-person rows of the other
+eye). Shaders are out of scope for this mod. Whether 2.51 still does this hasn't been checked in game yet; until it
+is, the rule stays: in side by side, while ray tracing is on, the weapon's eye gap is 0 (flat, at the screen). It's
+read on every call from `/graphics/raytracing`: `RayTracedPathTracing` (a switch of its own, on even with the master
+off), or, with the master switch `RayTracing` on, `RayTracedSunShadows` or `RayTracedLocalShadows` (bools: value at
+`+0x58`, what the game's getters read) or `RayTracedLighting` (a list: Off, Medium, Ultra, Psycho; applied index at
+`+0x78`, compared with Off's index, found by name). These three and path tracing are the ones seen to break the weapon
+in 2.5. `RayTracedReflections` isn't checked, so the weapon keeps its depth with it (tested in game on 2.5: both eyes
+look right). With the master off, the game greys those out but keeps their values, so they don't count then.
 
-The plugin also hooks the weapon separation getter (`RVA 0x22849D0`: under the stereo
-settings lock it returns the float at `+0x57C`, Weapon Depth already in metres, `0.017` per unit). The view producer
-reads it once a frame for the first-person plane: the eye cameras sit half of it left and right of the centre
-(`RVA 0x206EC30`), and the camera build's off-axis shift uses it too (`+0x3C0`). Above 0 the game's flat weapon is
-only slid apart between the eyes, which looks wrong, so while the weapon stays flat for ray tracing (one of the
-settings above on, or the vars not found yet) and SBSDebug is on, the hook answers 0, as if Weapon Depth were 0,
-without touching the setting: once those are off the slider works again. If the getter's check fails, or the
-lookups weren't found at load (the getter isn't hooked then), the flat weapon keeps the game's Weapon Depth shift. If
-CDPR fixes the ray-traced first-person lighting in stereo, both the step-aside and this can go.
+The plugin hooks the weapon separation getter (`RVA 0x33DC380`, renderer vtable `+0x448`). Under the stereo settings
+lock it returns, in metres, `min(od+0x6F0 * Weapon Depth (+0x70) * s (+0x6C) / od+0x4C, the world's separation
+(+0x570))`. The view producer reads it once a frame for the first-person plane, and the plane rebuild places its eye
+cameras by it. While SBSDebug is on and ray tracing is on (one of the settings above, or the vars not found yet), the
+hook answers 0, as if Weapon Depth were 0, without touching the setting: once those are off the slider works again.
+The vars are found once, by the 3D Mode handler hook on the handler's thread right after it turned 3D Mode on (before
+any eye camera exists), with the game's bool lookup (`find(group(root(), group), name)`, the one the handler uses,
+found by the screen effects checks) and its list lookup (found by the frame generation checks); the hook on the
+render threads only reads them. The lookups stop the game on a name they don't know, so only names the 2.51 game has
+are asked for (all are in its `r6\config\settings` options). Each change is logged (`gun: ray tracing is on (...)` /
+`gun: no path tracing, RT Lighting or RT shadows`). If the getter's check fails, the getter isn't hooked and the
+weapon keeps the game's depth, also under ray tracing and with Fixed 3D. If those lookups weren't found at load, the
+getter is hooked for Fixed 3D only, and the weapon keeps the game's depth under ray tracing. If CDPR fixes the
+ray-traced first-person lighting in stereo, this can go.
 
 ## Fixed 3D
 
-The camera build (`RVA 0x4240DC`) reads the eye separation and the convergence through the renderer's vtable, at `+0x440`
-and `+0x450`: thunks `RVA 0x226F600` and `0x226F380` that jump to the getters `0x2284990` and `0x2284950`. Nothing else
-calls the thunks. The depth analysis calls the getters directly, so its limiter keeps working on the game's own numbers,
-unseen. The plugin hooks the thunks. Each value is in metres: the eyes sit half the separation left and right of the
-centre (`0x206EC57`), and the convergence is the distance with no parallax.
+The view producer reads the eye separation and the convergence through the renderer's vtable, at `+0x440` and `+0x450`.
+In 2.51 those slots hold the getters themselves (`RVA 0x33DC320` and `0x33DC400`; 2.5 had thunks there): each reads the
+renderer global, then the Odyssey object's field (`+0x570`, `+0x56C`) under its lock. The weapon's go through `+0x448`
+(the weapon separation getter above) and `+0x458`, which is the convergence getter again: the linker folded the two. The
+four slots are the getters' only references in the exe (no direct call or jump to them), and the game's own stereo
+update works on the fields, so its limiter keeps working on the game's own numbers, unseen. The plugin hooks the
+separation and convergence getters, and the weapon separation getter does its Fixed 3D part. Each value is in metres:
+the eyes sit half the separation left and right of the centre, and the convergence is the distance with no parallax.
 
-On-screen parallax at depth z, as a fraction of the image width, is the game's own expression (`0x142285E8B`):
+On-screen parallax at depth z, as a fraction of the image width, is the game's own expression (2.5: `0x142285E8B`):
 `sep * (1 - conv / z) / (2 * conv * tan(hfov / 2))`. So:
 
 - The parallax between two depths doesn't depend on `conv`: Screen size only slides the two pictures.
@@ -319,18 +302,25 @@ On-screen parallax at depth z, as a fraction of the image width, is the game's o
 - With that, and the screen's real distance equal to `conv`, everything is seen at its true distance. The tests check
   this against a model of the viewer (`seen_at` in `tests/native/test_framegen.c`).
 
-`hfov` comes from a stub on the per-frame stereo update (`RVA 0x22866F0`), which takes `tan(hfov / 2)` on the stack (one
-over the camera's `+0x270`); the stub only writes it to a global, for the log. FOV 75 logs 75.6 degrees in play.
+`hfov` comes from a stub on the per-frame stereo update (`RVA 0x345BEE0`), which takes `tan(hfov / 2)` on the stack (one
+over the camera's `+0x270`); the stub only writes it to a global, for the log. FOV 75 logged 75.6 degrees in play (2.5).
 
 The separation is the IPD, times `s` (Depth through the game's curve, object `+0x6C`: 1 at Depth 0.7, 2 at 1.0), times
-the game's aim fade. The fade multiplies both separations from 1 to 0 while aiming (`0x2286399`), so it's read as the
-weapon's separation over its base (`+0x57C` over `+0x580`), or as "the game's separation is 0" at Weapon Depth 0.
+the game's aim fade. In 2.51 the stereo update takes the separation's target to 0 while its aim flag (object `+0x5A8`)
+is set, and the separation follows it there and back with the game's own smoothing; there's no fade factor to read
+(2.5 had one, read as the weapon's separation over its base). So from the moment aiming begins the fade is the game's
+separation over what it was just before, until it's back. If it isn't back 2 seconds after aiming ended (the game's
+target may have moved meanwhile), the fade ramps on to 1 over 0.3 s instead of jumping; aiming again during that ramp
+goes on from where the ramp is. The game's separation is followed with Fixed 3D off too, so Ctrl+F8 while aiming
+fades from the right value. If the aim flag's check fails, only "the game's separation is 0" counts. Not yet tested in
+game on 2.51.
 
-The weapon view takes the weapon separation and the `WeaponConvergenceDistance` config var, which the plugin keeps at
-the same distance while Fixed 3D is on and puts back after. The real weapon gets half the separation at Weapon Depth 1.
-The flat weapon's eyes sit at the centre, so its separation only slides the picture: `sep * (1 - conv / WeaponDistance)`
-is the slide of something at that distance. It's negative for anything in front of the screen; the only use of the sign
-outside the projection is the cull pull-back (`0x206EAD0`), which floors the value.
+The weapon gets the same convergence (its `+0x458` slot is the convergence getter) and, at Weapon Depth 1, half the
+separation, scaled by Weapon Depth (object `+0x70`, read from the game). Under ray tracing in side by side its gap is 0
+(above). Up to 2.5 the flat weapon got a slide instead, a negative gap set by `[Stereo] WeaponDistance`; in 2.51 the
+gap places the weapon's eye cameras themselves, so that slide would put them crossed and far apart, and the setting is
+gone. 2.51 no longer reads the `WeaponConvergenceDistance` config var, so the plugin leaves
+it alone.
 
 Screen size maps 0 to 100% onto 30 m to 5 m in equal ratios (a virtual cinema screen), and goes on at the same rate
 to 200% (0.83 m) for real 3D screens: a projector or TV a few metres away (150% is 2.04 m), a 3D monitor on a desk. A
@@ -348,24 +338,26 @@ so with `[Menus] Squeeze = off` there's none. It is drawn on the back buffer jus
 place in each half. One rectangle a call: NVIDIA's driver copies them to a fixed buffer on the stack, and over 200 in one
 call ended the process with a stack cookie failure in `nvwgf2umx.dll` (no report, no event log entry).
 
-Fixed 3D works the same on a glasses-free 3D monitor's own output: the thunks are read before the eyes are drawn, and
-woven. There the weapon is always the game's flat one (the weapon depth hook is side by side only), so it gets the flat
-weapon's slide, and Ctrl+F8's notice is drawn once, in the middle of the picture. Not tested on such a monitor.
+Fixed 3D works the same on a glasses-free 3D monitor's own output: the getters are read before the eyes are drawn, and
+woven. There the weapon gets its fixed share too (the ray tracing rule is side by side only), and Ctrl+F8's notice is
+drawn once, in the middle of the picture. Not tested on such a monitor.
 
-Before attaching, the plugin checks both thunks (renderer global, Odyssey object, jmp target) and both getters. If any
-doesn't match, nothing is hooked and stereo stays as the game sets it. The fade's fields, the weapon's convergence var
-and the stereo update are checked separately: losing one only loses that part. The settings are read at start and
-whenever `Braindance3D-Settings.ini` or Mod Settings' `user.ini` changes, checked once a second while the world is
+Before attaching, the plugin checks both getters (their start, the renderer global, the Odyssey object and the field
+they read). If either doesn't match, nothing is hooked and stereo stays as the game sets it. The aim flag in the stereo
+update, and Depth and Weapon Depth in the settings setter (`RVA 0x345D8E0`), are checked separately, and so is the
+stereo update's start for the log's stub: losing one only loses that part. The settings are read at start and
+whenever Mod Settings' `user.ini` changes, checked once a second while the world is
 rendered.
 
-The game's own limits, which Fixed 3D leaves behind, are in its stereo update (`0x142285780`): far
+The game's own limits, which Fixed 3D leaves behind, are in its stereo update (`RVA 0x345BEE0`): far
 parallax about 0.6% of the image width (the log shows 0.60 in play), near about 0.7%.
 
 ## Upscaler jitter in 3D
 
 Each frame the game moves the camera by a fraction of a pixel (the jitter, `+0x370` in the camera descriptor) and
 tells DLSS, FSR or XeSS the offset; the upscaler builds a sharper picture from those offsets. The camera build
-(`RVA 0x296EA0`) turns the jitter into a screen offset as `2 * jitter / width` (`RVA 0xC28EC0`), with the width at
+(2.5: `RVA 0x296EA0`, 2.51: `0x5E3A90`) turns the jitter into a screen offset as `2 * jitter / width` (2.5:
+`RVA 0xC28EC0`), with the width at
 `+0x378`. The two eye cameras (`+0x399` bit 1, `+0x398` = 1 left, 2 right) get the width of the whole side-by-side
 frame, but each eye fills only half of it. So each eye's picture moves half a pixel sideways while the upscaler is told
 a whole one (vertical is right). The Cyberpunk VR port found and measured this
@@ -383,9 +375,10 @@ least for the game's DLSS on the side-by-side frame.
 ## Screen effects off in 3D Mode
 
 On a switch to 3D Mode in the menu (the handler's event: byte `[0]` = 0, `[1]` = 1; start-up and display changes
-pass `[1]` = 0), the 3D Mode handler's 3D-on branch turns two bool settings off itself: it looks them up with
-`RVA 0x2072570` (`(group CName, name CName)`, a wrapper on the settings root, `group` and the bool lookup
-`RVA 0x953630`) and calls the bool setter `RVA 0x959D0C` with `(var, false, 1)`. CDPR's support page says 3D Mode
+pass `[1]` = 0), the 3D Mode handler's 3D-on branch turns two bool settings off itself: it looks each up as
+`find(group(root(), group CName), name CName)` (2.5 had a wrapper for that; in 2.51 it's inline: the settings root
+`RVA 0x37EED80`, `group` `0x37F67D0` and the bool lookup `0x37F00B0`) and calls the bool setter `RVA 0x37EDCC0` with
+`(var, false, 1)`. CDPR's support page says 3D Mode
 turns off Chromatic Aberration and Film Grain; the names are CNames in `.data`, filled at run time, so the plugin logs
 which two they are.
 
@@ -394,7 +387,7 @@ SBSDebug is on), the plugin turns off the rest of the effects that differ betwee
 game's own two (its CName slot, logged if it isn't `/graphics/basic`): `ChromaticAberration`, `FilmGrain`,
 `DepthOfField`, `LensFlares` and `Vignette` through the same lookup and setter (the first two again, to the value
 the game just set), and `MotionBlur` (a list: Off, Low, High) to the index of `Off` through `SetFrameGeneration`'s
-list setter `RVA 0x9597A0` (`(var, index, 1)`), the var found with the lookup `SetFrameGeneration` uses. CNames are
+list setter `RVA 0x5D3B20` (`(var, index, 1)`), the var found with the lookup `SetFrameGeneration` uses. CNames are
 the engine's 64-bit FNV-1a hash of the name. Nothing is greyed out, so a player can turn any of them back on; the
 game's own two go off again whenever the handler sees this event (the logs show it twice in a row with 3D Mode
 already on), and the plugin's four with them. The log lists which of the six were turned off, and a list setting's
@@ -404,8 +397,9 @@ Then it turns on two bools in `/accessibility/interface` through the same lookup
 `PostProcessingReduction` (the menu's Remove HUD Visual Effects: the HUD's blur and glow) and
 `LensDistortionOverride` (Remove HUD Lens Distortion). Both ghost on the HUD in opposite directions in each eye.
 
-Before using them, the plugin checks the handler's lookup of its two settings (both through the same function) and
-its effects off (both through the same setter, after the lookup), and `SetFrameGeneration`'s list setter call. If any
+Before using them, the plugin checks the handler's lookup of its two settings (both the same way, through the same
+root and group functions `SetFrameGeneration` uses) and its effects off (both through the same setter, after the
+lookup), and `SetFrameGeneration`'s list setter call. If any
 doesn't match, only the game's own two go off.
 
 ## Full SBS
@@ -436,9 +430,14 @@ it. They are attached unless the output is a 3D monitor's own. The cameras, menu
   on, the layer resize and layer target give them one eye's width; the layer tick hands their controllers the layer's
   own size (world markers then land on their targets, since the game camera that places them is already one eye wide)
   and lays them out again when Output or 3D Mode changes. Each eye's UI pass draws with ink's flat canvas camera
-  (`x' = 2x / width - 1` over the window's width); the hook on the constant upload widens it to `4x / width - 1`, in
-  every copy of the canvas matrix in the 0x360-byte camera block, for an eye's block (byte 848 = 1 or 2) only, so the
-  one-eye layout fills the eye. The approach follows the Cyberpunk VR port (MIT), which does the same for its headset
+  (`x' = 2x / width - 1` over the window's width); a hook widens it to `4x / width - 1`, in every copy of the canvas
+  matrix in the 0x360-byte camera block, for an eye's block (byte 852 = 1 or 2; 848 in 2.5) only, so the one-eye
+  layout fills the eye. In 2.51 the camera constants builder (`RVA 0x3487D30`) maps the constant buffer with the
+  generic map (`RVA 0x38E9320`), copies its block in from its stack and unmaps it (2.5 had an upload function); the
+  hook is on the map, and changes the builder's block before the copy, only when the map was called from there (its
+  return address, which the hook's thunk passes it as a fifth argument; the map gets all four of its own as the caller
+  passed them). If another mod hooks the map after this one, the caller seen is its detour, so the canvas just isn't
+  widened. The approach follows the Cyberpunk VR port (MIT), which does the same for its headset
   stereo.
 
 Overlays drawn by other mods over the whole window aren't changed. Virtual Desktop can't show full SBS (it shows the

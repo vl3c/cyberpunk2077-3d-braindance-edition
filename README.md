@@ -38,7 +38,7 @@ generation, weapon depth, effects switch, Fixed 3D and Full SBS hook a few game 
 
 ## Requirements
 
-- Cyberpunk 2077 **2.5** on Windows 10 or 11. Tested on Epic; Steam and GOG untested.
+- Cyberpunk 2077 **2.51** on Windows 10 or 11. Tested on Epic; Steam and GOG untested.
 - [RED4ext](https://www.nexusmods.com/cyberpunk2077/mods/2380), or the setup script
   ([No RED4ext](#no-red4ext)): then only 3D Mode and side by side work.
 - A headset with **half-SBS support**, a 3D TV or monitor with an SBS mode, or 3D glasses that take **full SBS**
@@ -69,8 +69,7 @@ The mod sets itself up at every game start. For 2D, turn 3D Mode off in the game
 - **Output** (Mod Settings, 3D Braindance Edition): **Auto** (full SBS in a window at least 3 times as wide as high,
   half SBS otherwise), **Half SBS** or **Full SBS**. Switches at once. On a PC with a glasses-free 3D monitor's
   software, Auto keeps the monitor's own 3D, and changing to or from it needs a game restart.
-- `bin\x64\Braindance3D\Braindance3D-Settings.ini`: log level, 3D monitor (`Monitor`), output (`[Display] Output`), menu fix (`[Menus] Squeeze = auto` or `off`) and where Fixed 3D's flat weapon sits
-  (`[Stereo] WeaponDistance`).
+- `bin\x64\Braindance3D\Braindance3D-Settings.ini`: log level, 3D monitor (`Monitor`), output (`[Display] Output`), menu fix (`[Menus] Squeeze = auto` or `off`).
 - In half SBS each eye gets half the horizontal resolution, so **higher resolution looks sharper**. Rendering twice
   lowers the frame rate versus 2D.
 - Stereo 3D can strain your eyes: take breaks or lower Depth.
