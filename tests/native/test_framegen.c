@@ -3185,7 +3185,7 @@ TEST(other_cameras_and_half_sbs_cameras_are_built_as_the_game_has_them)
 TEST(the_centre_camera_keeps_the_windows_aspect_in_a_flat_frame)
 {
     // A menu, the map, a loading screen or photo mode is drawn flat by the centre over the whole window: halved, the
-    // map's city was stretched across while its icons were placed for the window, so they drifted as it was dragged.
+    // map's icons sat twice as far from the middle sideways as the places they mark, and slid as it was dragged.
     fs_begin();
     f_flatFrame = 1;
     f_gameFrame = 40;

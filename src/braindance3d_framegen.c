@@ -102,8 +102,8 @@
 // reflections, shadows, fog, the denoisers) and the world markers work from, has the same shape as the eyes: the frame
 // is laid out exactly as half SBS on a 16:9 screen, with twice the pixels across. A flat frame (a menu, the map, a
 // loading screen, photo mode) is drawn by the centre once over the whole window, so there the centre keeps the
-// window's aspect: halved, the map's city was stretched across while its icons were placed for the window, and they
-// drifted apart as the map was dragged. Found with the Cyberpunk VR port
+// window's aspect: halved, the map's icons sat twice as far from the middle sideways as the places they mark, and slid
+// off them as the map was dragged, and photo mode's picture was stretched to twice its width. Found with the Cyberpunk VR port
 // (dariulone/cyberpunk-vr-port, MIT, src/Stereo/EngineStereo.cpp). Only while [Odyssey3D] SBSDebug is on and the
 // camera's aspect is at least the full SBS aspect, so a window that isn't (glasses switched to 2D) keeps half SBS.
 //
@@ -1312,9 +1312,10 @@ static int window_aspect(const uint8_t *camera, float aspect)
 
 // Whether a centre camera of a full SBS window keeps the window's aspect now: the game's last frame was flat (a menu,
 // the map, a loading screen, photo mode: the menu squeeze's menus_flat_frame), drawn once over the whole window by the
-// centre. Halved there, the map's 3D city came out stretched to twice its width while the game placed its icons for
-// the window's shape, so they drifted apart from the places they mark as the map was dragged (a Nexus user's report,
-// 2026-12-01; their own build kept the window's aspect in menus, 2026-12-25). Logs each change, with how many centre
+// centre. Halved there, each of the map's icons sat twice as far from the middle sideways as the place it marks, so
+// they slid off their places as the map was dragged (a Nexus user's report, 2026-12-01; their own build kept the
+// window's aspect in menus, 2026-12-25), and photo mode's picture was stretched to twice its width (tested in game,
+// 2.51, 2026-12-25). Logs each change, with how many centre
 // builds the flat frames kept the window's aspect for, and the game frame, so the log shows when a menu's first and
 // the world's first frames were built.
 static int centre_keeps_window(void)
