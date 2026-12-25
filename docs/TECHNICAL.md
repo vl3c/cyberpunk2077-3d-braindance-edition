@@ -423,7 +423,8 @@ it. They are attached unless the output is a 3D monitor's own. The cameras, menu
   shape, so they drifted apart from what they mark as the map was dragged (a Nexus user's report; their own build kept
   the window's aspect in menus). Eye cameras are still halved: only a frame in 3D draws through them, and the last
   frame is all the detection knows, so the first frame back in 3D after a menu still gets eyes of the right shape and
-  only its centre (the shared screen passes and the markers) is the window's, for that frame. Each change is logged
+  only its centre (the shared screen passes and the markers) is the window's, for a frame or two (the next frame's
+  cameras can be built while the last one is presented). Each change is logged
   (`fullsbs: a flat frame` / `fullsbs: frames in 3D again`) with the game frame. Only with `Squeeze = auto` (the
   default): otherwise nothing tells flat frames apart and the centre is halved as before.
 - **Menus** (the menu squeeze): in full SBS each half shows the middle 16:9 block of the flat frame 1:1, which is where

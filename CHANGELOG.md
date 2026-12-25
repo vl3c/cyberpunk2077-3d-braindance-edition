@@ -5,7 +5,8 @@
 - Full SBS: the map's icons no longer drift away from the places they mark while the map is dragged. In menus and
   other flat frames (the map, loading screens, photo mode) the game's camera keeps the window's shape; before, it was
   built for one eye there too, so the map's 3D city was stretched to twice its width while its icons were placed for
-  the window. In the 3D world nothing changes. Needs the menu squeeze in auto mode (the default). Reported by a Nexus
+  the window. Photo mode's picture and the world behind menus are drawn with the window's shape too. In the 3D
+  world nothing changes. Needs the menu squeeze in auto mode (the default). Reported by a Nexus
   user with a 3D projector, who also found the fix in their own build.
 
 ## 0.6.1 (2026-12-24)

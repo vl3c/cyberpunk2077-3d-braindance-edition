@@ -1341,7 +1341,7 @@ static int centre_keeps_window(void)
 // cameras within the frame and builds or reads them again (a copy of a halved camera is left as it is, since its
 // aspect isn't the window's any more). In a flat frame the centre keeps the window's aspect (centre_keeps_window);
 // eye cameras are still halved, as only a frame in 3D draws through them: the flat frame is the game's last one, so
-// the first frame back in 3D gets eyes of the right shape, and only its centre is the window's. Logs the first
+// the first frame or two back in 3D get eyes of the right shape, and only their centre is the window's. Logs the first
 // centre and eye build it changed and the first it left alone.
 HOOK int64_t hook_camera_build(uint8_t *camera)
 {
