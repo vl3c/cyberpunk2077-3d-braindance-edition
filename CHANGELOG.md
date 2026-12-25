@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.2 (2026-12-25)
 
 - Full SBS: the map's icons no longer drift away from the places they mark while the map is dragged. In menus and
   other flat frames (the map, loading screens, photo mode) the game's camera keeps the window's shape; before, it was
