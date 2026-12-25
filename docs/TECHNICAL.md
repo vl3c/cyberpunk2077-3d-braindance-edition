@@ -417,6 +417,18 @@ it. They are attached unless the output is a 3D monitor's own. The cameras, menu
   sees a normal 16:9 picture. The centre needs it too: the shared screen passes and the world markers use its
   projection. The aspect stays halved, because the game copies built cameras within a frame and builds them again; a
   camera is halved only while its aspect is still the window's, learnt from the view size it carries.
+  In a flat frame (a menu, the map, a loading screen, photo mode, as the menu squeeze's detection sees the last frame)
+  the centre camera keeps the window's aspect: such a frame is drawn by the centre once over the whole window. Halved
+  there, each of the map's icons sat twice as far from the middle sideways as the place it marks (the city itself
+  looked the same), so the icons slid off their places as the map was dragged (a Nexus user's report; their own build
+  kept the window's aspect in menus), and photo mode's picture was stretched to twice its width. Tested in game on
+  2.51 at 2560x720: icons on their places and moving 1:1 with the map, photo mode in proportion, loading screens,
+  inventory and the 3D world unchanged. A half-drawn frame when a menu closes shows up with and without the change. Eye cameras are still halved: only a frame in 3D draws through them, and the last
+  frame is all the detection knows, so the first frame back in 3D after a menu still gets eyes of the right shape and
+  only its centre (the shared screen passes and the markers) is the window's, for a frame or two (the next frame's
+  cameras can be built while the last one is presented). Each change is logged
+  (`fullsbs: a flat frame` / `fullsbs: frames in 3D again`) with the game frame. Only with `Squeeze = auto` (the
+  default): otherwise nothing tells flat frames apart and the centre is halved as before.
 - **Menus** (the menu squeeze): in full SBS each half shows the middle 16:9 block of the flat frame 1:1, which is where
   the game puts menus in so wide a window. In a window narrower than two 16:9 eyes (3840x1200, say) that block is wider
   than an eye, so it's shown smaller, whole, with black bars above and below (`menus_half_map`).

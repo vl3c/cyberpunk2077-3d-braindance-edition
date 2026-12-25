@@ -100,7 +100,10 @@
 // alike. The game sets the window's aspect afresh each frame. The camera's field of view is vertical, so each eye is a
 // 16:9 picture with the window's vertical view, and the centre camera, which the game's shared screen effects (AO,
 // reflections, shadows, fog, the denoisers) and the world markers work from, has the same shape as the eyes: the frame
-// is laid out exactly as half SBS on a 16:9 screen, with twice the pixels across. Found with the Cyberpunk VR port
+// is laid out exactly as half SBS on a 16:9 screen, with twice the pixels across. A flat frame (a menu, the map, a
+// loading screen, photo mode) is drawn by the centre once over the whole window, so there the centre keeps the
+// window's aspect: halved, the map's icons sat twice as far from the middle sideways as the places they mark, and slid
+// off them as the map was dragged, and photo mode's picture was stretched to twice its width. Found with the Cyberpunk VR port
 // (dariulone/cyberpunk-vr-port, MIT, src/Stereo/EngineStereo.cpp). Only while [Odyssey3D] SBSDebug is on and the
 // camera's aspect is at least the full SBS aspect, so a window that isn't (glasses switched to 2D) keeps half SBS.
 //
@@ -548,6 +551,8 @@ static struct {
     volatile LONG windowLogged;
     volatile LONG centreKey;   // the centre camera last logged (field of view and aspect, rounded)
     volatile DWORD centreTick;
+    volatile LONG flatCentre;  // the last centre camera of a full SBS window kept the window's aspect (a flat frame)
+    volatile LONG flatKept;    //   how many centre builds kept it since the last line about it
 } full;
 
 // Loading screens drawn flat in a wide window (check_loading), and photo mode's layer (framegen_photo_mode).
@@ -1305,12 +1310,40 @@ static int window_aspect(const uint8_t *camera, float aspect)
     return w > 0.0f ? fabsf(aspect - w) <= 0.01f * w : 1;
 }
 
+// Whether a centre camera of a full SBS window keeps the window's aspect now: the game's last frame was flat (a menu,
+// the map, a loading screen, photo mode: the menu squeeze's menus_flat_frame), drawn once over the whole window by the
+// centre. Halved there, each of the map's icons sat twice as far from the middle sideways as the place it marks, so
+// they slid off their places as the map was dragged (a Nexus user's report, 2026-12-01; their own build kept the
+// window's aspect in menus, 2026-12-25), and photo mode's picture was stretched to twice its width (tested in game,
+// 2.51, 2026-12-25). Logs each change, with how many centre
+// builds the flat frames kept the window's aspect for, and the game frame, so the log shows when a menu's first and
+// the world's first frames were built.
+static int centre_keeps_window(void)
+{
+    int flat = menus_flat_frame() != 0;
+    if (flat) InterlockedIncrement(&full.flatKept);
+    if (InterlockedExchange(&full.flatCentre, flat) != flat) {
+        if (flat)
+            plugin_log(1, "fullsbs: a flat frame (a menu, the map, a loading screen, photo mode): the centre camera "
+                          "keeps the window's aspect (game frame %lld)",
+                       menus_game_frame());
+        else
+            plugin_log(1, "fullsbs: frames in 3D again: the centre camera is built for one eye again (game frame %lld, "
+                          "%ld centre builds kept the window's aspect)",
+                       menus_game_frame(), (long)InterlockedExchange(&full.flatKept, 0));
+    }
+    return flat;
+}
+
 // Builds a camera of the 3D frame in a full SBS window for one eye's picture: the centre camera with eyes, or one of
 // its eye cameras, with half the window's aspect (the field of view is vertical, so the vertical view stays the
 // window's). The centre gets it too because the game's shared screen effects and the world markers work from the
 // centre's projection over each eye's half, as they do in half SBS. The aspect stays halved: the game copies built
 // cameras within the frame and builds or reads them again (a copy of a halved camera is left as it is, since its
-// aspect isn't the window's any more). Logs the first centre and eye build it changed and the first it left alone.
+// aspect isn't the window's any more). In a flat frame the centre keeps the window's aspect (centre_keeps_window);
+// eye cameras are still halved, as only a frame in 3D draws through them: the flat frame is the game's last one, so
+// the first frame or two back in 3D get eyes of the right shape, and only their centre is the window's. Logs the first
+// centre and eye build it changed and the first it left alone.
 HOOK int64_t hook_camera_build(uint8_t *camera)
 {
     int kind = -1; // 0 centre, 1 eye
@@ -1322,7 +1355,9 @@ HOOK int64_t hook_camera_build(uint8_t *camera)
         float *aspect = (float *)(camera + CAMERA_ASPECT), a = *aspect;
         int fresh = window_aspect(camera, a);
         if (fresh && kind == 0) log_centre_camera(camera);
-        if (fresh && full_sbs_window(a, 1.0f)) {
+        if (fresh && full_sbs_window(a, 1.0f) && kind == 0 && centre_keeps_window()) {
+            // a flat frame: drawn over the whole window
+        } else if (fresh && full_sbs_window(a, 1.0f)) {
             *aspect = 0.5f * a;
             if (!full.builtLogged[kind] && !InterlockedExchange(&full.builtLogged[kind], 1))
                 plugin_log(1, "fullsbs: first %s camera built for one eye of the window (aspect %.4f -> %.4f, field of "

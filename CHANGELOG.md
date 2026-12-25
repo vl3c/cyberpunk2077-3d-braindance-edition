@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Full SBS: the map's icons no longer drift away from the places they mark while the map is dragged. In menus and
+  other flat frames (the map, loading screens, photo mode) the game's camera keeps the window's shape; before, it was
+  built for one eye there too, which put each map icon twice as far from the middle of the screen sideways as the
+  place it marks, so the icons slid off their places as the map was dragged. Photo mode's picture is no longer
+  stretched to twice its width either. Loading screens, the inventory and the 3D world are unchanged. Tested in game
+  on 2.51 (2560x720). Needs the menu squeeze in auto mode (the default). Reported by a Nexus user with a 3D
+  projector, who also found the fix in their own build.
+
 ## 0.6.1 (2026-12-24)
 
 - Support for game patch 2.51 (needs RED4ext 1.32 or newer; on patch 2.5, keep 0.6.0). 2.51 changed the game code
