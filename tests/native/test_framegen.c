@@ -3182,6 +3182,43 @@ TEST(other_cameras_and_half_sbs_cameras_are_built_as_the_game_has_them)
     CHECK(hook_camera_build(NULL) == 7);
 }
 
+TEST(the_centre_camera_keeps_the_windows_aspect_in_a_flat_frame)
+{
+    // A menu, the map, a loading screen or photo mode is drawn flat by the centre over the whole window: halved, the
+    // map's city was stretched across while its icons were placed for the window, so they drifted as it was dragged.
+    fs_begin();
+    f_flatFrame = 1;
+    f_gameFrame = 40;
+    CHECK(hook_camera_build(camera_of(0, 3840.0f / 1080.0f, 60.0f)) == 7);
+    CHECK_NEAR(f_builtAspect, 3840.0f / 1080.0f, 1e-5);
+    CHECK_NEAR(*(float *)(f_camera + CAMERA_ASPECT), 3840.0f / 1080.0f, 1e-5);
+    CHECK(strstr(ft_log, "fullsbs: a flat frame (a menu, the map, a loading screen, photo mode): the centre camera "
+                         "keeps the window's aspect (game frame 40)") != NULL);
+    hook_camera_build(camera_of(0, 3840.0f / 1080.0f, 60.0f));
+    CHECK_NEAR(f_builtAspect, 3840.0f / 1080.0f, 1e-5);
+    CHECK(strstr(ft_log, "first centre camera built for one eye") == NULL);
+    // Eye cameras are halved still: only a frame in 3D draws through them, and the flat frame is the last one.
+    hook_camera_build(camera_of(1, 3840.0f / 1080.0f, 60.0f));
+    CHECK_NEAR(f_builtAspect, 1920.0f / 1080.0f, 1e-5);
+    // Back in 3D: the centre is built for one eye again, logged once with the count of the flat frames' builds.
+    f_flatFrame = 0;
+    f_gameFrame = 41;
+    hook_camera_build(camera_of(0, 3840.0f / 1080.0f, 60.0f));
+    CHECK_NEAR(f_builtAspect, 1920.0f / 1080.0f, 1e-5);
+    CHECK(strstr(ft_log, "fullsbs: frames in 3D again: the centre camera is built for one eye again (game frame 41, 2 "
+                         "centre builds kept the window's aspect)") != NULL);
+    ft_log[0] = 0;
+    hook_camera_build(camera_of(0, 3840.0f / 1080.0f, 60.0f));
+    CHECK(strstr(ft_log, "frames in 3D again") == NULL);
+    // A half SBS window is as the game has it, flat frame or not, and not logged.
+    f_flatFrame = 1;
+    hook_camera_build(camera_of(0, 16.0f / 9.0f, 60.0f));
+    CHECK(f_builtAspect == 16.0f / 9.0f);
+    CHECK(strstr(ft_log, "a flat frame") == NULL);
+    f_flatFrame = 0;
+    f_gameFrame = 0;
+}
+
 TEST(full_sbs_thunk_has_unwind_info)
 {
     DWORD64 base = 0;
