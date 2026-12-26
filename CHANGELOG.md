@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- README and Nexus page, Troubleshooting: on Linux (Proton), run the game in gamescope to get 3D Mode on glasses that
+  are a second screen. In gamescope the game sees only one screen, so it is Monitor 1. Confirmed by a Nexus user with
+  Viture glasses; making the glasses the desktop's primary screen didn't work for them.
+
 ## 0.6.2 (2026-12-25)
 
 - Full SBS: the map's icons no longer drift away from the places they mark while the map is dragged. In menus and
