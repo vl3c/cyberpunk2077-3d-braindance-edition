@@ -180,6 +180,11 @@ Logs: `braindance3d.log`, `Braindance3D-autosetup.log` and `Braindance3D-hooks.l
   main display in Windows (Settings > System > Display: select it, then tick Make this my main display), then pick
   Monitor 1 in the game. If 3D Mode is still greyed out on Monitor 1, set `Monitor = primary` in
   `Braindance3D-Settings.ini`.
+- **3D Mode only on the wrong screen on Linux (Proton):** the game's Monitor 1 is the first screen Wine lists, which
+  may not follow your desktop's primary screen. Run the game in gamescope so it sees only one screen: launch options
+  `gamescope -W 3840 -H 1080 -w 3840 -h 1080 -f -- %command%` (use your glasses' or screen's 3D resolution), move the
+  gamescope window to the glasses, then pick Monitor 1 in the game. Turning the other screen off while playing also
+  leaves only one screen.
 - **Menus look wrong:** set `[Menus] Squeeze = off` and report with the hooks log.
 - **Overlays look split in 3D:** Cyber Engine Tweaks' overlay during gameplay (fine over a game menu, so pause
   first), and OptiScaler's menu and FPS counter always. Turn 3D Mode off to use them; it switches live.
