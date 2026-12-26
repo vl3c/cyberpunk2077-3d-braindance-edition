@@ -3,10 +3,8 @@
 ## Unreleased
 
 - README and Nexus page, Troubleshooting: on Linux (Proton), run the game in gamescope to get 3D Mode on glasses that
-  are a second screen. The game's Monitor 1 is the first screen Wine lists, which may not follow the desktop's
-  primary screen (with native Wayland Proton, Wine takes the screen at the top left of the layout). In gamescope the
-  game sees only one screen, so it is Monitor 1. Confirmed by a Nexus user with Viture glasses on CachyOS; making the
-  glasses primary or moving them to the top left didn't work for them.
+  are a second screen. In gamescope the game sees only one screen, so it is Monitor 1. Confirmed by a Nexus user with
+  Viture glasses; making the glasses the desktop's primary screen didn't work for them.
 
 ## 0.6.2 (2026-12-25)
 
